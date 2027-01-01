@@ -109,8 +109,10 @@ b.wrong { color: var(--stop); }
 .b2L, .b3L, .b2W, .b3W { color: #fff; box-shadow: inset 0 2px 1px #0003; }
 .b2L { background: var(--dl); } .b3L { background: var(--tl); } .b2W { background: var(--dw); } .b3W { background: var(--tw); }
 .cell.centre { font-size: 5cqw; color: #7c93ad; }
-.cell.target { overflow: visible; outline: 3px solid var(--go); z-index: 1; background: #b9f0dc; font-size: 0; }
-.cell.target::after { content: attr(data-letter); font-size: 4.9cqw; color: var(--tile-ink); }
+.cell.target { outline: 3px solid var(--go); z-index: 2; background: #b9f0dc; color: transparent; }
+.guide { position: absolute; z-index: 1; top: 0; left: 0; background: #2b7a1e38; pointer-events: none; will-change: transform; }
+.guide.row { width: 100%; height: calc(100% / 15); } .guide.col { width: calc(100% / 15); height: 100%; }
+.guide[hidden] { display: none; }
 .cell.cursor { outline: 3px solid var(--go); outline-offset: -2px; z-index: 1; background: #b9f0dc; color: #0d3b06; font-size: 5.2cqw; }
 .hint { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.6rem; padding: 0 .35rem; line-height: 1.2; }
 .zoom-btn { flex: none; min-height: 2.5rem; padding: 0 .8rem; border: 2px solid var(--line); border-radius: .5rem; background: var(--card); font-weight: 700; font-size: 1rem; }
@@ -121,8 +123,8 @@ b.wrong { color: var(--stop); }
 .tile.selected { transform: translateY(-6px); outline: 4px solid #fff; }
 dialog .tile.selected { outline-color: var(--go); }
 .lifted { opacity: .25; }
-.ghost { position: fixed; z-index: 20; left: 0; top: 0; width: 3.2rem; height: 3.2rem; font-size: 1.9rem; pointer-events: none; box-shadow: 0 6px 14px #12304f66; }
-.ghost.over { opacity: .55; }
+/* Percentages would be taken from the whole screen here, pushing the letter into a corner. */
+.ghost { position: fixed; margin: 0; padding: .2rem .2rem 0 0; will-change: transform; opacity: .85; z-index: 20; left: 0; top: 0; width: 3.2rem; height: 3.2rem; font-size: 1.9rem; pointer-events: none; box-shadow: 0 6px 14px #12304f66; }
 .actions { display: flex; gap: .35rem; align-items: stretch; padding: 0 .15rem; }
 .actions .btn { flex: 1; width: auto; margin: 0; min-height: 3.5rem; font-size: 1.2rem; line-height: 1.15; padding: .3rem .6rem; }
 .btn.faded { background: #5f8f58; border-color: #5f8f58; }

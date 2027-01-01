@@ -10,14 +10,14 @@ import { loadWords } from './words';
 /** One of our own tiles. `cell` is null while it's on the rack. `as` is the letter chosen for a blank. */
 interface Tile { ch: string; cell: number | null; as: string | null }
 
+/** Where things are on the screen, measured once per drag so that moving the tile stays quick. */
+interface Layout { view: DOMRect; board: DOMRect; size: number; rackTop: number; free: boolean[] }
+
 /** A tile being dragged. `target` is the square it will land on. */
 interface Drag {
-  tile: Tile; el: HTMLElement; touch: boolean; startX: number; startY: number; x: number; y: number;
-  ghost: HTMLElement | null; target: number | null; scroll: number;
+  tile: Tile; el: HTMLElement; startX: number; startY: number; x: number; y: number;
+  ghost: HTMLElement | null; guides: HTMLElement[]; layout: Layout | null; target: number | null; scroll: number; edgeSince: number;
 }
-
-/** How far above the finger a dragged tile floats, so the square under it can be seen. */
-const LIFT = 50;
 
 const BONUS_LABELS = { '2L': 'DL', '3L': 'TL', '2W': 'DW', '3W': 'TW' };
 const BONUS_NAMES = { '2L': 'double letter', '3L': 'triple letter', '2W': 'double word', '3W': 'triple word' };
@@ -46,6 +46,8 @@ export class GameScreen {
   /** The square the next tapped letter goes on, and which way the word runs. */
   private cursor: { cell: number; down: boolean } | null = null;
   private zoom = false;
+  /** Whether any of our tiles were on the board last time we looked. */
+  private placing = false;
   /** The version being replaced while a move is on its way, otherwise null. */
   private sending: number | null = null;
   private slow = false;
@@ -127,15 +129,24 @@ export class GameScreen {
     this.version = this.g.v;
     this.selected = null;
     this.cursor = null;
+    if (this.placing) this.zoom = false; // the word has been played
+    this.placing = this.tiles.some((t) => t.cell !== null);
     this.save();
   }
   private save(): void {
     if (this.g.status === 'done') localStorage.removeItem(this.storageKey);
     else localStorage.setItem(this.storageKey, JSON.stringify({ v: this.version, tiles: this.tiles }));
   }
-  private changed(): void { this.save(); this.render(); }
+  /** Our tiles have moved. Zooms in when the first goes down, and out when the last comes back. */
+  private changed(near?: number): void {
+    const placing = this.tiles.some((t) => t.cell !== null);
+    if (placing !== this.placing) this.zoom = placing;
+    this.placing = placing;
+    this.save();
+    this.render(this.cursor?.cell ?? near);
+  }
 
-  private async place(tile: Tile, cell: number): Promise<void> {
+  private async place(tile: Tile, cell: number, advance = false): Promise<void> {
     if (this.taken(cell)) return this.render();
     if (tile.ch === BLANK && !tile.as) {
       const version = this.version;
@@ -146,7 +157,8 @@ export class GameScreen {
     }
     tile.cell = cell;
     this.selected = null;
-    this.changed();
+    if (advance) this.advanceCursor();
+    this.changed(cell);
   }
   private recall(tile: Tile): void { tile.cell = null; tile.as = null; }
 
@@ -162,10 +174,13 @@ export class GameScreen {
 
   // ---------- Drawing ----------
 
-  private render(): void {
+  /** Redraws the screen. When zoomed in, keeps the square `near` in view. */
+  private render(near?: number): void {
     const { g, seat, name } = this;
     const scroller = $('.board-scroll', this.app);
     const scroll = [scroller?.scrollLeft ?? 0, scroller?.scrollTop ?? 0];
+    const wasZoomed = scroller?.classList.contains('zoom') ?? false;
+    const from = $('.board', this.app)?.getBoundingClientRect();
     const last = g.log[g.log.length - 1];
     const active = g.status === 'active';
     document.body.classList.add('playing');
@@ -188,6 +203,28 @@ export class GameScreen {
       ${active ? this.buttons() : this.result()}</div></main>`;
     const after = $('.board-scroll', this.app)!;
     [after.scrollLeft, after.scrollTop] = scroll;
+    if (this.zoom && near !== undefined) this.reveal(after, near, !wasZoomed);
+    if (from && wasZoomed !== this.zoom) this.glide(from);
+  }
+
+  /** Scrolls the zoomed board so a square is in the middle, or just comfortably in view. */
+  private reveal(scroller: HTMLElement, cell: number, centre: boolean): void {
+    const size = scroller.scrollWidth / SIZE;
+    const margin = centre ? scroller.clientWidth / 2 - size / 2 : size * 1.5;
+    const fit = (at: number, view: number, start: number) => Math.min(Math.max(at, start + size + margin - view), start - margin);
+    scroller.scrollLeft = fit(scroller.scrollLeft, scroller.clientWidth, (cell % SIZE) * size);
+    scroller.scrollTop = fit(scroller.scrollTop, scroller.clientHeight, Math.floor(cell / SIZE) * size);
+  }
+
+  /** Slides the board from its old size and place to the new one, so you don't lose your bearings. */
+  private glide(from: DOMRect): void {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const board = $('.board', this.app)!;
+    const to = board.getBoundingClientRect();
+    board.animate([
+      { transformOrigin: '0 0', transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})` },
+      { transformOrigin: '0 0', transform: 'none' },
+    ], { duration: 220, easing: 'ease-out' });
   }
 
   private cells(last: LogEntry | undefined): string {
@@ -289,7 +326,7 @@ export class GameScreen {
         this.recall(tile);
         return this.changed();
       }
-      if (this.cursor) return void this.placeAtCursor(tile);
+      if (this.cursor) return void this.place(tile, this.cursor.cell, true);
       this.selected = this.selected === tile ? null : tile;
       return this.render();
     }
@@ -312,27 +349,23 @@ export class GameScreen {
     return above && !left;
   }
 
-  private async placeAtCursor(tile: Tile): Promise<void> {
-    const at = this.cursor!;
-    await this.place(tile, at.cell);
-    if (tile.cell !== at.cell) return; // no letter was chosen for a blank
-    // Move on to the next empty square, or stop at the edge of the board.
-    let { cell } = at;
+  /** Moves on to the next empty square, or stops at the edge of the board. */
+  private advanceCursor(): void {
+    if (!this.cursor) return;
+    const { down } = this.cursor;
+    let { cell } = this.cursor;
     do {
-      const edge = at.down ? cell >= CELLS - SIZE : cell % SIZE === SIZE - 1;
-      cell = edge ? -1 : cell + (at.down ? SIZE : 1);
+      const edge = down ? cell >= CELLS - SIZE : cell % SIZE === SIZE - 1;
+      cell = edge ? -1 : cell + (down ? SIZE : 1);
     } while (cell >= 0 && this.taken(cell));
-    this.cursor = cell < 0 ? null : { cell, down: at.down };
-    this.render();
+    this.cursor = cell < 0 ? null : { cell, down };
   }
 
   private async action(act: string): Promise<void> {
     switch (act) {
       case 'zoom': {
         this.zoom = !this.zoom;
-        this.render();
-        const s = $('.board-scroll', this.app)!;
-        s.scrollTo((s.scrollWidth - s.clientWidth) / 2, (s.scrollHeight - s.clientHeight) / 2);
+        this.render(this.cursor?.cell ?? this.placed[0]?.cell ?? CENTRE);
         return;
       }
       case 'shuffle': {
@@ -452,8 +485,8 @@ export class GameScreen {
     const el = (e.target as Element).closest<HTMLElement>('[data-tile]');
     if (!el || !this.g || e.button !== 0 || this.drag || this.sending !== null) return;
     this.drag = {
-      tile: this.tiles[Number(el.dataset.tile)], el, touch: e.pointerType !== 'mouse',
-      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, ghost: null, target: null, scroll: 0,
+      tile: this.tiles[Number(el.dataset.tile)], el, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY,
+      ghost: null, guides: [], layout: null, target: null, scroll: 0, edgeSince: 0,
     };
   }
 
@@ -467,31 +500,45 @@ export class GameScreen {
       d.ghost.className = `tile ghost ${d.tile.as ? 'blank' : ''}`;
       document.body.append(d.ghost);
       d.el.classList.add('lifted');
+      // A finger covers the square, so a stripe along its row and column shows where the tile will land.
+      d.guides = ['row', 'col'].map((way) => {
+        const guide = document.createElement('div');
+        guide.className = `guide ${way}`;
+        $('.board', this.app)!.append(guide);
+        return guide;
+      });
+      this.measure();
       if (this.zoom) d.scroll = window.setInterval(() => this.scrollAtEdge(), 16);
     }
     this.dragUpdate();
   }
 
-  /** Moves the floating tile and marks the square it will land on. */
+  private measure(): void {
+    const d = this.drag!;
+    const el = $('.board', this.app)!;
+    el.getAnimations().forEach((a) => a.finish()); // measure where it ends up, not mid-zoom
+    const board = el.getBoundingClientRect();
+    d.layout = {
+      board, size: board.width / SIZE,
+      view: $('.board-scroll', this.app)!.getBoundingClientRect(),
+      rackTop: $('.rack', this.app)?.getBoundingClientRect().top ?? Infinity,
+      free: Array.from({ length: CELLS }, (_, cell) => !this.taken(cell, d.tile)),
+    };
+  }
+
+  /** Keeps the middle of the tile under the finger and marks the square it will land on. */
   private dragUpdate(): void {
     const d = this.drag!;
-    const y = d.y - (d.touch ? LIFT : 0);
+    d.ghost!.style.transform = `translate3d(${d.x}px, ${d.y}px, 0) translate(-50%, -50%)`;
     const before = d.target;
-    d.target = this.targetAt(d.x, y);
-    // Over the board the tile shrinks to about the size of a square, so it doesn't hide what's around it.
-    const board = $('.board', this.app)!.getBoundingClientRect();
-    const scale = d.target === null ? 1 : Math.min(1, ((board.width / SIZE) * 1.3) / d.ghost!.offsetWidth);
-    d.ghost!.style.transform = `translate(${d.x}px, ${y}px) translate(-50%, -50%) scale(${scale})`;
-    d.ghost!.classList.toggle('over', d.target !== null);
+    d.target = this.targetAt(d.x, d.y);
     if (d.target === before) return;
-    const mark = (cell: number | null, on: boolean) => {
-      const el = cell === null ? null : $(`.cell[data-cell="${cell}"]`, this.app);
-      if (!el) return;
-      el.classList.toggle('target', on);
-      if (on) el.dataset.letter = d.tile.as ?? (d.tile.ch === BLANK ? '?' : d.tile.ch);
-    };
-    mark(before, false);
-    mark(d.target, true);
+    if (before !== null) $(`.cell[data-cell="${before}"]`, this.app)?.classList.remove('target');
+    if (d.target !== null) $(`.cell[data-cell="${d.target}"]`, this.app)?.classList.add('target');
+    const [row, col] = d.guides;
+    row.style.transform = `translateY(${Math.floor((d.target ?? 0) / SIZE) * 100}%)`;
+    col.style.transform = `translateX(${((d.target ?? 0) % SIZE) * 100}%)`;
+    for (const guide of d.guides) guide.hidden = d.target === null;
   }
 
   /**
@@ -500,19 +547,18 @@ export class GameScreen {
    */
   private targetAt(x: number, y: number): number | null {
     const d = this.drag!;
-    const rack = $('.rack', this.app)?.getBoundingClientRect();
-    if (!this.myTurn || (rack && d.y >= rack.top)) return null;
-    const view = $('.board-scroll', this.app)!.getBoundingClientRect();
-    const board = $('.board', this.app)!.getBoundingClientRect();
-    const size = board.width / SIZE;
+    const { view, board, size, rackTop, free } = d.layout!;
+    if (!this.myTurn || y >= rackTop) return null;
     if (x < view.left - size || x > view.right + size || y < view.top - size || y > view.bottom + size) return null;
-    const away = (cell: number) =>
-      Math.hypot(x - board.left - ((cell % SIZE) + 0.5) * size, y - board.top - (Math.floor(cell / SIZE) + 0.5) * size) / size;
+    const atCol = (x - board.left) / size - 0.5, atRow = (y - board.top) / size - 0.5;
+    const away = (cell: number) => Math.hypot(atCol - (cell % SIZE), atRow - Math.floor(cell / SIZE));
     let best: number | null = null;
     let bestAway = 1.7; // squares
-    for (let cell = 0; cell < CELLS; cell++) {
-      const distance = away(cell);
-      if (distance < bestAway && !this.taken(cell, d.tile)) [best, bestAway] = [cell, distance];
+    for (let row = Math.max(0, Math.floor(atRow) - 1); row <= Math.min(SIZE - 1, Math.floor(atRow) + 2); row++) {
+      for (let col = Math.max(0, Math.floor(atCol) - 1); col <= Math.min(SIZE - 1, Math.floor(atCol) + 2); col++) {
+        const cell = row * SIZE + col;
+        if (free[cell] && away(cell) < bestAway) [best, bestAway] = [cell, away(cell)];
+      }
     }
     return d.target !== null && best !== null && away(d.target) < bestAway + 0.3 ? d.target : best;
   }
@@ -522,12 +568,18 @@ export class GameScreen {
     const d = this.drag;
     const el = $('.board-scroll', this.app);
     if (!d?.ghost || !el || d.target === null) return;
-    const view = el.getBoundingClientRect();
-    const y = d.y - (d.touch ? LIFT : 0);
+    const { view } = d.layout!;
     const push = (at: number, from: number, to: number) => (at < from + 32 ? -6 : at > to - 32 ? 6 : 0);
+    const [dx, dy] = [push(d.x, view.left, view.right), push(d.y, view.top, view.bottom)];
+    if (!dx && !dy) { d.edgeSince = 0; return; }
+    d.edgeSince ||= performance.now();
+    if (performance.now() - d.edgeSince < 350) return; // just passing, for example on the way up from the rack
     const before = [el.scrollLeft, el.scrollTop];
-    el.scrollBy(push(d.x, view.left, view.right), push(y, view.top, view.bottom));
-    if (before[0] !== el.scrollLeft || before[1] !== el.scrollTop) this.dragUpdate();
+    el.scrollBy(dx, dy);
+    if (before[0] !== el.scrollLeft || before[1] !== el.scrollTop) {
+      this.measure();
+      this.dragUpdate();
+    }
   }
 
   private dragEnd(e: PointerEvent): void {
@@ -549,7 +601,7 @@ export class GameScreen {
   private drop(tile: Tile, cell: number | null, slot: number | null): void {
     this.selected = null;
     this.cursor = null;
-    if (cell !== null && cell !== tile.cell) return void this.place(tile, cell).then(() => this.render());
+    if (cell !== null && cell !== tile.cell) return void this.place(tile, cell);
     if (slot !== null) {
       this.recall(tile);
       this.tiles.splice(this.tiles.indexOf(tile), 1);
@@ -562,6 +614,7 @@ export class GameScreen {
   private dragCancel(): void {
     clearInterval(this.drag?.scroll);
     this.drag?.ghost?.remove();
+    this.drag?.guides.forEach((g) => g.remove());
     this.drag?.el.classList.remove('lifted');
     this.app.querySelectorAll('.target').forEach((c) => c.classList.remove('target'));
     this.drag = null;

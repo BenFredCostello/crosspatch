@@ -3,7 +3,7 @@ import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously } from 'firebase/auth';
 import {
   collection, connectFirestoreEmulator, disableNetwork, doc, enableNetwork, getDoc, getFirestore, limit, onSnapshot,
-  orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch, type Timestamp,
+  orderBy, query, runTransaction, serverTimestamp, type Timestamp, type Transaction,
 } from 'firebase/firestore';
 import { applyMove, newGame, other, type GameState, type Move, type Pair, type Seat } from './engine/rules';
 import { firebaseConfig } from './firebase-config';
@@ -52,6 +52,13 @@ function online<T>(work: () => Promise<T>): Promise<T> {
   return Promise.race([attempt(1), limit]);
 }
 
+/**
+ * Saves as one request with a reply, so a dropped connection is noticed and tried again.
+ * (Firebase's plain writes go down a long-lived stream that can stall for a minute instead.)
+ */
+const save = (work: (tx: Transaction) => unknown) =>
+  online(() => runTransaction(db, async (tx) => void (await work(tx))));
+
 async function uid(): Promise<string> {
   await auth.authStateReady();
   return (auth.currentUser ?? (await signInAnonymously(auth)).user).uid;
@@ -94,29 +101,31 @@ export async function createRoom(name: string): Promise<{ room: string; game: st
   const me = await online(uid);
   const room = randomId(20), game = randomId(12);
   const keys = [`0${randomId(24)}`, `1${randomId(24)}`];
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'rooms', room), { createdBy: me, createdAt: serverTimestamp(), name0: name, name1: '' });
-  batch.set(doc(db, 'rooms', room, 'keys', '0'), { key: keys[0] });
-  batch.set(doc(db, 'rooms', room, 'keys', '1'), { key: keys[1] });
-  batch.set(doc(db, 'rooms', room, 'members', me), { seat: 0, key: keys[0] });
-  batch.set(doc(db, 'rooms', room, 'games', game), freshGame(0));
-  await online(() => batch.commit());
+  await save((tx) => {
+    tx.set(doc(db, 'rooms', room), { createdBy: me, createdAt: serverTimestamp(), name0: name, name1: '' });
+    tx.set(doc(db, 'rooms', room, 'keys', '0'), { key: keys[0] });
+    tx.set(doc(db, 'rooms', room, 'keys', '1'), { key: keys[1] });
+    tx.set(doc(db, 'rooms', room, 'members', me), { seat: 0, key: keys[0] });
+    tx.set(doc(db, 'rooms', room, 'games', game), freshGame(0));
+  });
   remember(room, keys[0]);
   return { room, game };
 }
 
-const claim = async (room: string, key: string) =>
-  setDoc(doc(db, 'rooms', room, 'members', await uid()), { seat: seatOfKey(key), key });
+async function claim(room: string, key: string): Promise<void> {
+  const ref = doc(db, 'rooms', room, 'members', await online(uid));
+  await save((tx) => tx.set(ref, { seat: seatOfKey(key), key }));
+}
 
 /** Opens a private link. Fails if the key is wrong. */
 export async function joinRoom(room: string, key: string): Promise<{ member: Membership; names: Pair<string> }> {
-  await online(() => claim(room, key));
+  await claim(room, key);
   const data = (await online(() => getDoc(doc(db, 'rooms', room)))).data()!;
   return { member: remember(room, key), names: [data.name0, data.name1] };
 }
 
 export const setName = (m: Membership, name: string) =>
-  online(() => updateDoc(doc(db, 'rooms', m.room), { [`name${m.seat}`]: name }));
+  save((tx) => tx.update(doc(db, 'rooms', m.room), { [`name${m.seat}`]: name }));
 
 /** The other player's private link key. Only the person who sent the invite can look it up. */
 export async function inviteKey(room: string): Promise<string> {
@@ -178,7 +187,7 @@ export async function submitMove(
 ): Promise<void> {
   const ref = doc(db, 'rooms', m.room, 'games', game);
   const moveId = `${version}:${JSON.stringify(move)}`;
-  await online(() => runTransaction(db, async (tx) => {
+  await save(async (tx) => {
     const saved = (await tx.get(ref)).data() as GameDoc;
     if (saved.moveIds[m.seat] === moveId) return; // already saved
     if (saved.v !== version) throw new StaleError();
@@ -186,26 +195,24 @@ export async function submitMove(
     const ids: Pair<string> = [...moveIds];
     ids[m.seat] = moveId;
     tx.set(ref, { ...applyMove(state, m.seat, move, isWord, random), moveIds: ids, createdAt, updatedAt: serverTimestamp() });
-  }));
+  });
+}
+
+/** Safe to repeat: a game that is already there is left alone. */
+async function createGame(m: Membership, game: string, starter: Seat): Promise<string> {
+  await online(uid);
+  const ref = doc(db, 'rooms', m.room, 'games', game);
+  await save(async (tx) => {
+    if (!(await tx.get(ref)).exists()) tx.set(ref, freshGame(starter));
+  });
+  return game;
 }
 
 /** Starts another game with the same person. */
-export async function startGame(m: Membership, starter: Seat): Promise<string> {
-  await online(uid);
-  const game = randomId(12);
-  await online(() => setDoc(doc(db, 'rooms', m.room, 'games', game), freshGame(starter)));
-  return game;
-}
+export const startGame = (m: Membership, starter: Seat) => createGame(m, randomId(12), starter);
 
 export const rematchId = (game: string) => `${game.replace(/-r\d+$/, '')}-r${Number(/-r(\d+)$/.exec(game)?.[1] ?? 0) + 1}`;
 
 /** Both players can press Rematch at once and still land in the same new game. */
-export async function rematch(m: Membership, game: string, starter: Seat): Promise<string> {
-  await online(uid);
-  const id = rematchId(game);
-  const ref = doc(db, 'rooms', m.room, 'games', id);
-  await online(() => runTransaction(db, async (tx) => {
-    if (!(await tx.get(ref)).exists()) tx.set(ref, freshGame(other(starter)));
-  }));
-  return id;
-}
+export const rematch = (m: Membership, game: string, starter: Seat) =>
+  createGame(m, rematchId(game), other(starter));

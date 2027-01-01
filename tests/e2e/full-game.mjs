@@ -70,6 +70,7 @@ async function putTile(page, t, drag) {
   const tile = rackTile(page, t.blank ? '_' : t.letter);
   const cell = page.locator(`.cell[data-cell="${t.cell}"]`);
   if (drag) {
+    await cell.evaluate((c) => { c.closest('.board').getAnimations().forEach((a) => a.finish()); c.scrollIntoView({ block: 'center', inline: 'center' }); });
     const a = await tile.boundingBox(), b = await cell.boundingBox();
     await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
     await page.mouse.down();
