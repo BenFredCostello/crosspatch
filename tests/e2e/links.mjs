@@ -1,11 +1,13 @@
 /** Links, rejoining, home screen, passing and resigning. Runs against the emulators, like full-game.mjs. */
 import assert from 'node:assert/strict';
-import { lastShared, more, setUp, startAndJoin } from './phones.mjs';
+import { joinOnBadConnection, lastShared, more, setUp, startAndJoin } from './phones.mjs';
 
 const t = await setUp(4179);
 const { base, step, shot } = t;
 let failed = null;
 try {
+  const badConnection = joinOnBadConnection(t);
+  badConnection.catch(() => {}); // reported below
   const [ben, mum] = await Promise.all([t.phone('safari'), t.phone('chrome')]);
   const invite = await startAndJoin(ben, mum, base);
 
@@ -153,6 +155,8 @@ try {
   await mum.goto(`${base}#/`);
   await mum.locator('.card', { hasText: 'Ben’s turn' }).waitFor();
   step('a new game appears on the other phone by itself');
+
+  await badConnection;
 
   // Nothing overflows or is cut off on small phones.
   const errors = t.pages.flatMap((p) => p.errors);

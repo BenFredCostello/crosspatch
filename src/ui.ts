@@ -17,6 +17,9 @@ export const icons = {
   share: svg('<path d="M12 15V3M8 7l4-4 4 4M5 12v8h14v-8"/>'),
 };
 
+/** Shown with an error, so a screenshot says what went wrong. */
+export const reason = (e: unknown) => (e as { code?: string }).code || String(e).slice(0, 80);
+
 let toastTimer = 0;
 export function toast(message: string, kind: 'info' | 'error' = 'info'): void {
   const el = $('#toast')!;

@@ -46,6 +46,29 @@ export async function lastShared(page, count = 1) {
   return page.evaluate(() => window.shared.at(-1));
 }
 
+/** Joins on an iPhone where saving the name is dropped three times, then hangs, then works. */
+export async function joinOnBadConnection(t) {
+  const [ben, mum] = await Promise.all([t.phone('chrome'), t.phone('safari')]);
+  await ben.goto(t.base);
+  await ben.getByRole('button', { name: 'New game' }).tap();
+  await ben.getByLabel('Your name').fill('Ben');
+  await ben.getByRole('button', { name: 'Make the game' }).tap();
+  await ben.locator('[data-act=invite]:not([disabled])').tap();
+  await mum.goto((await lastShared(ben)).url);
+  await mum.getByLabel('Your name').fill('Mumsy');
+  let tries = 0;
+  await mum.route('**/documents:commit*', (r) => {
+    if (r.request().method() !== 'POST') return r.continue();
+    tries++;
+    if (tries <= 3) return r.abort();
+    if (tries > 4) return r.continue();
+  });
+  await mum.getByRole('button', { name: 'Start playing' }).tap();
+  await mum.locator('.board').waitFor({ timeout: 35_000 });
+  await ben.getByText('Mumsy has joined').waitFor();
+  t.step(`joining on an iPhone survives a bad connection (${tries} tries)`);
+}
+
 /** Starts a game on one phone and joins it on another. Returns the invite link. */
 export async function startAndJoin(ben, mum, base, { shot } = {}) {
   await ben.goto(base);

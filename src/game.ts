@@ -4,7 +4,7 @@ import { BLANK, CELLS, CENTRE, CURRENT, points, RACK_SIZE, setFor, SIZE, type Ti
 import { evaluate, other, RuleError, type GameState, type LogEntry, type Move, type Placement, type ScoredWord, type Seat } from './engine/rules';
 import { showHelp } from './help';
 import { reconnect, rematchId, StaleError, submitMove, type GameDoc } from './store';
-import { $, confirmBox, dialog, esc, icons, plural, share, toast } from './ui';
+import { $, confirmBox, dialog, esc, icons, plural, reason, share, toast } from './ui';
 import { loadWords } from './words';
 
 /** One of our own tiles. `cell` is null while it's on the rack. `as` is the letter chosen for a blank. */
@@ -470,7 +470,7 @@ export class GameScreen {
       if (e instanceof RuleError) toast(e.message, 'error');
       else if (e instanceof StaleError) { toast('This game has moved on. Here’s the latest.'); void reconnect(); } else {
         console.error(e);
-        toast('Your move wasn’t sent. Your tiles are still here. Check your internet connection, then try again.', 'error');
+        toast(`Your move wasn’t sent. Your tiles are still here. Check your internet connection, then try again. (${reason(e)})`, 'error');
       }
       if (!this.stop.signal.aborted) this.render();
     } finally {

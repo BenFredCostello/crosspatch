@@ -5,7 +5,7 @@ import { capital, gamesIn, hasJoined, inviteReady, linkForThem, onData, privateL
 import { GameScreen, resultText } from './game';
 import { showHelp } from './help';
 import { createRoom, joinRoom, membership, reconnect, rematch, rematchId, seatOfKey, setName, startGame, type Membership } from './store';
-import { $, ago, closeDialogs, copy, dialog, esc, icons, isApple, isStandalone, share, toast } from './ui';
+import { $, ago, closeDialogs, copy, dialog, esc, icons, isApple, isStandalone, reason, share, toast } from './ui';
 import { loadWords } from './words';
 
 const app = $('#app')!;
@@ -31,7 +31,7 @@ async function once(button: HTMLButtonElement | null, label: string, work: () =>
     await work();
   } catch (e) {
     console.error(e);
-    toast('That didn’t work. Check your internet connection and try again.', 'error');
+    toast(`That didn’t work. Check your internet connection and try again. (${reason(e)})`, 'error');
   } finally {
     busy = false;
     if (button?.isConnected) { button.disabled = false; button.textContent = before; }
@@ -135,7 +135,7 @@ async function joinScreen(room: string, key: string, game = 'latest'): Promise<v
     if (location.hash !== here) return;
     const wrong = (e as { code?: string }).code === 'permission-denied';
     app.innerHTML = `<main class="page"><h1>${wrong ? 'This link doesn’t work' : 'Couldn’t connect'}</h1>
-      <p class="lead">${wrong ? 'Part of it may be missing. Ask for the link to be sent again, and tap it instead of typing it.' : 'Check your internet connection, then try again.'}</p>
+      <p class="lead">${wrong ? 'Part of it may be missing. Ask for the link to be sent again, and tap it instead of typing it.' : `Check your internet connection, then try again. (${esc(reason(e))})`}</p>
       <button class="btn primary big" data-act="reload">Try again</button></main>`;
   }
 }
@@ -315,4 +315,14 @@ offline();
 watchAll();
 route();
 loadWords().catch(() => {}); // tried again when the first word is played
-if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+// Early versions had a service worker, which every request then went through. Phones that still
+// have it drop it here, and reload so that this visit doesn't use it either.
+async function dropOldWorker(): Promise<void> {
+  const old = await navigator.serviceWorker?.getRegistration();
+  if (old?.scope !== new URL('./', location.href).href) return;
+  await old.unregister();
+  await caches.delete('crosspatch-1');
+  if (navigator.serviceWorker.controller) location.reload();
+}
+dropOldWorker().catch(() => {});
