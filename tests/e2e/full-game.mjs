@@ -57,13 +57,13 @@ const read = (page) => page.evaluate(() => ({
     if (!c.classList.contains('tile') || c.classList.contains('mine')) return '.';
     const l = c.firstChild.textContent; return c.classList.contains('blank') ? l.toLowerCase() : l;
   }).join(''),
-  rack: [...document.querySelectorAll('.game > .rack [data-tile]')].map((t) => t.firstChild?.textContent ?? '_').join(''),
+  rack: [...document.querySelectorAll('.dock > .rack [data-tile]')].map((t) => t.firstChild?.textContent ?? '_').join(''),
   scores: [...document.querySelectorAll('.pts')].map((p) => Number(p.textContent)),
   bag: Number(document.querySelector('.bag b').textContent),
 }));
 const myTurn = (page) => page.locator('.score.active .turn', { hasText: 'Your turn' }).waitFor();
 const finished = (page) => page.locator('.result').count();
-const rackTile = (page, letter) => page.locator('.game > .rack [data-tile]').and(
+const rackTile = (page, letter) => page.locator('.dock > .rack [data-tile]').and(
   letter === '_' ? page.getByLabel('Blank tile') : page.locator(`[aria-label^="${letter},"]`)).first();
 
 async function putTile(page, t, drag) {

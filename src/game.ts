@@ -19,6 +19,7 @@ interface Drag {
 /** How far above the finger a dragged tile floats, so the square under it can be seen. */
 const LIFT = 50;
 
+const BONUS_LABELS = { '2L': 'DL', '3L': 'TL', '2W': 'DW', '3W': 'TW' };
 const BONUS_NAMES = { '2L': 'double letter', '3L': 'triple letter', '2W': 'double word', '3W': 'triple word' };
 
 export function resultText(g: GameState, seat: Seat, name: string): string {
@@ -183,8 +184,8 @@ export class GameScreen {
       <p class="last">${last ? esc(describe(last, seat, name)) : this.myTurn ? 'You go first' : `${esc(capital(name))} goes first`}</p>
       <div class="board-area"><div class="board-scroll ${this.zoom ? 'zoom' : ''}"><div class="board" role="group" aria-label="Board">${this.cells(last)}</div></div></div>
       <div class="hint"><span>${this.hint()}</span><button class="zoom-btn" data-do="zoom">${this.zoom ? 'Zoom out' : 'Zoom in'}</button></div>
-      ${active ? `<div class="rack" role="group" aria-label="Your tiles">${this.rack()}</div>` : ''}
-      ${active ? this.buttons() : this.result()}</main>`;
+      <div class="dock">${active ? `<div class="rack" role="group" aria-label="Your tiles">${this.rack()}</div>` : ''}
+      ${active ? this.buttons() : this.result()}</div></main>`;
     const after = $('.board-scroll', this.app)!;
     [after.scrollLeft, after.scrollTop] = scroll;
   }
@@ -201,14 +202,19 @@ export class GameScreen {
       const i = mine.get(c);
       const arrow = this.cursor?.cell === c ? (this.cursor.down ? '↓' : '→') : '';
       if (ch !== '.') {
-        html += `<div class="cell tile ${fresh.has(c) ? 'fresh' : ''} ${ch >= 'a' ? 'blank' : ''}" data-cell="${c}" role="img" aria-label="${ch.toUpperCase()}, ${where}">${ch.toUpperCase()}<sub>${points(ch, this.set) || ''}</sub></div>`;
+        // Tiles next to each other are drawn joined up.
+        const filled = (on: boolean, n: number) => on && this.g.board[n] !== '.';
+        const joins = [[filled(c >= SIZE, c - SIZE), 'n'], [filled(c % SIZE < SIZE - 1, c + 1), 'e'],
+          [filled(c < CELLS - SIZE, c + SIZE), 's'], [filled(c % SIZE > 0, c - 1), 'w']]
+          .filter(([on]) => on).map(([, side]) => `j${side}`).join(' ');
+        html += `<div class="cell tile ${joins} ${fresh.has(c) ? 'fresh' : ''} ${ch >= 'a' ? 'blank' : ''}" data-cell="${c}" role="img" aria-label="${ch.toUpperCase()}, ${where}">${ch.toUpperCase()}<sub>${points(ch, this.set) || ''}</sub></div>`;
       } else if (i !== undefined) {
         const t = this.tiles[i];
         const letter = t.as ?? t.ch;
         html += `<button class="cell tile mine ${t.as ? 'blank' : ''} ${wrong.has(c) ? 'wrong' : ''}" data-tile="${i}" data-cell="${c}" aria-label="Your ${letter}, ${where}. Tap to take back">${letter}<sub>${points(t.ch, this.set) || ''}</sub></button>`;
       } else {
         const b = this.set.bonuses.get(c);
-        html += `<button class="cell ${b ? `b${b}` : ''} ${c === CENTRE ? 'centre' : ''} ${arrow ? 'cursor' : ''}" data-cell="${c}" tabindex="-1" aria-label="${arrow ? 'Next letter goes here, ' : ''}${c === CENTRE ? 'Centre star, ' : ''}${b ? `${BONUS_NAMES[b]}, ` : ''}${where}">${arrow || (c === CENTRE ? '★' : b ?? '')}</button>`;
+        html += `<button class="cell ${b ? `b${b}` : ''} ${c === CENTRE ? 'centre' : ''} ${arrow ? 'cursor' : ''}" data-cell="${c}" tabindex="-1" aria-label="${arrow ? 'Next letter goes here, ' : ''}${c === CENTRE ? 'Centre star, ' : ''}${b ? `${BONUS_NAMES[b]}, ` : ''}${where}">${arrow || (c === CENTRE ? '★' : b ? BONUS_LABELS[b] : '')}</button>`;
       }
     }
     return html;

@@ -4,7 +4,7 @@ export const SIZE = 15;
 export const CELLS = SIZE * SIZE;
 export const CENTRE = 7 * SIZE + 7;
 export const RACK_SIZE = 7;
-export const ALL_TILES_BONUS = 40;
+export const ALL_TILES_BONUS = 35;
 export const BLANK = '_';
 
 export type Bonus = '2L' | '3L' | '2W' | '3W';
