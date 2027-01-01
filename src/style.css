@@ -2,7 +2,7 @@
   color-scheme: light;
   --ink: #17365c; --page: #d5e1ed; --card: #fff; --line: #a9bdd3; --soft: #48607d;
   --bar: linear-gradient(#3b80c3, #245c9a); --bar-dark: #1d4c82;
-  --tile: #f3b733; --tile-edge: #b97a10; --tile-ink: #431a00; --fresh: #bf5b00;
+  --tile: #f3b733; --tile-edge: #b97a10; --tile-ink: #431a00;
   --square: #f3f7fb; --go: #2b7a1e; --stop: #b3261e;
   --dl: #0f74bb; --tl: #3b8531; --dw: #bd423b; --tw: #cc6a00;
 }
@@ -97,10 +97,10 @@ body.playing { overflow: hidden; }
 .cell.tile sub { right: 4%; top: 5%; font-size: max(.4em, 7.5px); letter-spacing: -.06em; }
 /* Joined tiles fill the gap between them and lose the corners in between. */
 .cell.je { --e: var(--gap) 0 0 var(--tile); } .cell.js { --s: 0 var(--gap) 0 var(--tile); }
-.cell.je.fresh { --e: var(--gap) 0 0 var(--fresh); } .cell.js.fresh { --s: 0 var(--gap) 0 var(--fresh); }
 .cell.jn { border-top-left-radius: 0; border-top-right-radius: 0; } .cell.js { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .cell.jw { border-top-left-radius: 0; border-bottom-left-radius: 0; } .cell.je { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.cell.tile.fresh { background: var(--fresh); color: #fff; }
+/* The newest word. The soft shadow keeps white readable on gold. */
+.cell.tile.fresh { color: #fff; text-shadow: 0 1px 2px #6b3a00, 0 0 2px #6b3a00; }
 .cell.tile.mine { background: linear-gradient(#ffe873, #ffd02e); box-shadow: none; border: 2px solid var(--tile-ink); }
 .cell.tile.mine.wrong { border: 2px solid var(--stop); background: #ffd9d4; }
 b.wrong { color: var(--stop); }
