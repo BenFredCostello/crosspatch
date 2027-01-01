@@ -1,7 +1,7 @@
 /** The game screen: board, rack, dragging and tapping, and sending moves. */
 import { capital, gamesIn, hasJoined, linkForThem, theirName, type Room } from './app';
 import { BLANK, CELLS, CENTRE, CURRENT, points, RACK_SIZE, setFor, SIZE, type TileSet } from './engine/layout';
-import { evaluate, other, RuleError, type GameState, type LogEntry, type Move, type Placement, type ScoredWord, type Seat } from './engine/rules';
+import { evaluate, longestWord, other, RuleError, type GameState, type LogEntry, type Move, type Placement, type ScoredWord, type Seat } from './engine/rules';
 import { showHelp } from './help';
 import { reconnect, rematchId, StaleError, submitMove, type GameDoc } from './store';
 import { $, confirmBox, dialog, esc, icons, plural, reason, share, toast } from './ui';
@@ -76,7 +76,6 @@ export class GameScreen {
   }
 
   get isSending() { return this.sending !== null; }
-  get inProgress() { return this.isSending || this.tiles.some((t) => t.cell !== null); }
   private get seat() { return this.room.m.seat; }
   private get myTurn() { return this.g.status === 'active' && this.g.turn === this.seat; }
   private get name() { return theirName(this.room); }
@@ -110,32 +109,37 @@ export class GameScreen {
 
   private get storageKey() { return `crosspatch:tiles:${this.id}`; }
 
-  /** Matches our tiles to the saved rack, keeping the order the player had them in. */
+  /**
+   * Matches our tiles to the saved rack, keeping the order the player had them in. Tiles being tried
+   * out on the board stay there, unless a word has since been played over one of their squares.
+   */
   private syncTiles(): void {
     this.dragCancel();
-    let saved: { v: number; tiles: Tile[] } | null = null;
+    let saved: { tiles: Tile[] } | null = null;
     try { saved = JSON.parse(localStorage.getItem(this.storageKey) ?? 'null'); } catch { /* start afresh */ }
     const before = this.version >= 0 ? this.tiles : saved?.tiles ?? [];
-    const keepPlaces = this.version < 0 && saved?.v === this.g.v && this.myTurn;
     const left = [...this.g.racks[this.seat]];
-    const next: Tile[] = [];
-    for (const t of before) {
+    const kept = before.filter((t) => {
       const i = left.indexOf(t.ch);
-      if (i < 0) continue;
-      left.splice(i, 1);
-      next.push(keepPlaces ? t : { ch: t.ch, cell: null, as: null });
-    }
-    this.tiles = [...next, ...left.map((ch) => ({ ch, cell: null, as: null }))];
+      if (i >= 0) left.splice(i, 1);
+      return i >= 0;
+    });
+    const trying = before.filter((t) => t.cell !== null);
+    const covered = trying.some((t) => this.g.board[t.cell!] !== '.');
+    if (covered || this.g.status === 'done' || !trying.every((t) => kept.includes(t))) kept.forEach((t) => this.recall(t));
+    if (covered && this.myTurn) toast(`${capital(this.name)} used one of your squares, so your tiles are back in your hand.`);
+    this.tiles = [...kept, ...left.map((ch) => ({ ch, cell: null, as: null }))];
     this.version = this.g.v;
-    this.selected = null;
-    this.cursor = null;
-    if (this.placing) this.zoom = false; // the word has been played
-    this.placing = this.tiles.some((t) => t.cell !== null);
+    if (this.selected && !kept.includes(this.selected)) this.selected = null;
+    if (this.cursor && this.taken(this.cursor.cell)) this.cursor = null;
+    const placing = this.tiles.some((t) => t.cell !== null);
+    if (this.placing && !placing) this.zoom = false; // the word has been played
+    this.placing = placing;
     this.save();
   }
   private save(): void {
     if (this.g.status === 'done') localStorage.removeItem(this.storageKey);
-    else localStorage.setItem(this.storageKey, JSON.stringify({ v: this.version, tiles: this.tiles }));
+    else localStorage.setItem(this.storageKey, JSON.stringify({ tiles: this.tiles }));
   }
   /** Our tiles have moved. Zooms in when the first goes down, and out when the last comes back. */
   private changed(near?: number): void {
@@ -149,10 +153,10 @@ export class GameScreen {
   private async place(tile: Tile, cell: number, advance = false): Promise<void> {
     if (this.taken(cell)) return this.render();
     if (tile.ch === BLANK && !tile.as) {
-      const version = this.version;
       const letter = await dialog(`<h2>Which letter?</h2><div class="letters">${[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
         .map((l) => `<button value="${l}">${l}</button>`).join('')}</div><button value="" class="btn">Go back</button>`);
-      if (!letter || version !== this.version || this.stop.signal.aborted) return;
+      if (!letter || !this.tiles.includes(tile) || this.g.status === 'done' || this.stop.signal.aborted) return;
+      if (this.taken(cell)) return this.render(); // their move arrived while choosing
       tile.as = letter;
     }
     tile.cell = cell;
@@ -197,7 +201,7 @@ export class GameScreen {
         <div class="bag"><b>${g.bag.length}</b><span>tiles left</span></div>
       </header>
       <p class="last">${last ? esc(describe(last, seat, name)) : this.myTurn ? 'You go first' : `${esc(capital(name))} goes first`}</p>
-      <div class="board-area"><div class="board-scroll ${this.zoom ? 'zoom' : ''}"><div class="board" role="group" aria-label="Board">${this.cells(last)}</div></div></div>
+      <div class="board-area"><div class="board-scroll ${this.zoom ? 'zoom' : ''}"><div class="board" role="group" aria-label="Board">${this.cells(last)}${this.badge(last)}</div></div></div>
       <div class="hint"><span>${this.hint()}</span><button class="zoom-btn" data-do="zoom">${this.zoom ? 'Zoom out' : 'Zoom in'}</button></div>
       <div class="dock">${active ? `<div class="rack" role="group" aria-label="Your tiles">${this.rack()}</div>` : ''}
       ${active ? this.buttons() : this.result()}</div></main>`;
@@ -257,6 +261,13 @@ export class GameScreen {
     return html;
   }
 
+  /** What the last turn scored, on the corner of the last letter of its longest word. */
+  private badge(last: LogEntry | undefined): string {
+    if (last?.type !== 'play') return '';
+    const cell = longestWord(this.g.board, last.cells).at(-1)!;
+    return `<div class="badge" role="img" aria-label="Scored ${plural(last.score, 'point')}" style="--col:${(cell % SIZE) + 1};--row:${Math.floor(cell / SIZE)}">${last.score}</div>`;
+  }
+
   private rack(): string {
     let html = '';
     for (let i = 0; i < RACK_SIZE; i++) {
@@ -271,10 +282,10 @@ export class GameScreen {
   private hint(): string {
     if (this.g.status === 'done') return 'Game finished';
     if (this.sending !== null) return this.slow ? 'Still sending. Keep this page open.' : 'Sending your move…';
-    if (!this.myTurn) return hasJoined(this.room) ? `Waiting for ${esc(this.name)}` : 'Waiting for them to join';
     if (this.selected) return this.selected.ch === BLANK ? 'This can be any letter. Tap a square.' : 'Now tap a square';
     const placed = this.placed;
     if (this.cursor && !placed.length) return 'Tap your letters in order. Tap the arrow to turn it.';
+    if (!placed.length && !this.myTurn) return `${hasJoined(this.room) ? `Waiting for ${esc(this.name)}` : 'Waiting for them to join'}. You can try out words.`;
     if (!placed.length) return 'Tap a tile, then tap a square';
     const p = this.preview();
     if ('problem' in p) return esc(p.problem);
@@ -291,8 +302,9 @@ export class GameScreen {
       `<button class="act" data-do="${act}" ${off ? 'disabled' : ''}>${icon}<span>${label}</span></button>`;
     const busy = this.sending !== null;
     if (!this.myTurn) {
-      return `<div class="actions">${button('shuffle', icons.shuffle, 'Shuffle')}${button('more', icons.more, 'More')}
-        <button class="btn primary" data-do="tell">${hasJoined(this.room) ? `Tell ${esc(this.name)} it’s their turn` : 'Send the invite'}</button></div>`;
+      const trying = this.placed.length > 0;
+      return `<div class="actions">${button('shuffle', icons.shuffle, 'Shuffle')}${trying ? button('recall', icons.recall, 'Take back') : ''}${button('more', icons.more, 'More')}
+        <button class="btn primary" data-do="tell">${hasJoined(this.room) ? `Tell ${esc(this.name)}${trying ? '' : ' it’s their turn'}` : 'Send the invite'}</button></div>`;
     }
     const p = this.preview();
     const score = 'score' in p && !p.bad.length ? ` ${p.score}` : '';
@@ -318,7 +330,7 @@ export class GameScreen {
     const el = (e.target as Element).closest<HTMLElement>('[data-do],[data-tile],[data-cell]');
     if (!el) return;
     if (el.dataset.do) return void this.action(el.dataset.do);
-    if (this.justDragged || !this.myTurn || this.sending !== null) return;
+    if (this.justDragged || this.g.status === 'done' || this.sending !== null) return;
     if (el.dataset.tile) {
       const tile = this.tiles[Number(el.dataset.tile)];
       if (tile.cell !== null) {
@@ -542,13 +554,13 @@ export class GameScreen {
   }
 
   /**
-   * The nearest empty square to a point, if it's over the board and it's our turn. It holds on to
+   * The nearest empty square to a point, if it's over the board. It holds on to
    * the current square until the tile is clearly closer to another, so a wobble doesn't move it.
    */
   private targetAt(x: number, y: number): number | null {
     const d = this.drag!;
     const { view, board, size, rackTop, free } = d.layout!;
-    if (!this.myTurn || y >= rackTop) return null;
+    if (y >= rackTop) return null;
     if (x < view.left - size || x > view.right + size || y < view.top - size || y > view.bottom + size) return null;
     const atCol = (x - board.left) / size - 0.5, atRow = (y - board.top) / size - 0.5;
     const away = (cell: number) => Math.hypot(atCol - (cell % SIZE), atRow - Math.floor(cell / SIZE));

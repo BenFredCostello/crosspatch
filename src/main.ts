@@ -305,7 +305,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   const away = Date.now() - hiddenAt;
-  if (away > 6 * 3600_000 && !busy && !screen?.inProgress) location.reload(); // pick up any new version
+  if (away > 6 * 3600_000 && !busy && !screen?.isSending) location.reload(); // pick up any new version
   else if (away > 20_000 && !busy && !screen?.isSending) void reconnect();
 });
 

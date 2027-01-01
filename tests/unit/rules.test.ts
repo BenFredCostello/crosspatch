@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_TILES_BONUS, CELLS, CENTRE, CURRENT, FIRST, setFor, SIZE } from '../../src/engine/layout';
-import { applyMove, evaluate as evaluateWith, newGame, rackValue, RuleError, type GameState, type Move, type Placement, type Seat } from '../../src/engine/rules';
+import { applyMove, evaluate as evaluateWith, longestWord, newGame, rackValue, RuleError, type GameState, type Move, type Placement, type Seat } from '../../src/engine/rules';
 
 const at = (row: number, col: number) => row * SIZE + col;
 const yes = () => true;
@@ -132,6 +132,19 @@ describe('scoring', () => {
     expect(e.bonus).toBe(ALL_TILES_BONUS);
     expect(e.score).toBe(e.words[0].score + ALL_TILES_BONUS);
     expect(evaluate('.'.repeat(CELLS), lay(7, 2, 'across', 'RETAIN')).bonus).toBe(0);
+  });
+});
+
+describe('the longest word of a turn', () => {
+  it('is the main word, or a longer one it crosses', () => {
+    const cat = lay(7, 6, 'across', 'CAT');
+    expect(longestWord(boardWith(cat), cat.map((t) => t.cell))).toEqual([at(7, 6), at(7, 7), at(7, 8)]);
+    const so = lay(7, 9, 'down', 'SO'); // also makes CATS
+    expect(longestWord(boardWith(cat, so), so.map((t) => t.cell)).at(-1)).toBe(at(7, 9));
+    const sofa = lay(7, 9, 'down', 'SOFA'); // as long as CATS, but it's the word that was played
+    expect(longestWord(boardWith(cat, sofa), sofa.map((t) => t.cell)).at(-1)).toBe(at(10, 9));
+    const sofas = lay(7, 9, 'down', 'SOFAS');
+    expect(longestWord(boardWith(cat, sofas), sofas.map((t) => t.cell)).at(-1)).toBe(at(11, 9));
   });
 });
 

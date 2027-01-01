@@ -103,6 +103,13 @@ body.playing { overflow: hidden; }
 .cell.tile.fresh { color: #fff; text-shadow: 0 1px 2px #6b3a00, 0 0 2px #6b3a00; }
 .cell.tile.mine { background: linear-gradient(#ffe873, #ffd02e); box-shadow: none; border: 2px solid var(--tile-ink); }
 .cell.tile.mine.wrong { border: 2px solid var(--stop); background: #ffd9d4; }
+/* Sits on the corner of a tile, but never outside the board. */
+.badge {
+  --d: clamp(18px, 4.4cqw, 26px); position: absolute; z-index: 3; pointer-events: none;
+  left: min(var(--col) / 15 * 100%, 100% - var(--d) / 2); top: max(var(--row) / 15 * 100%, var(--d) / 2); transform: translate(-50%, -50%);
+  display: grid; place-items: center; min-width: var(--d); height: var(--d); padding: 0 .25em; border-radius: 99px;
+  background: #c8201a; color: #fff; font-size: calc(var(--d) * .64); font-weight: 700; line-height: 1; box-shadow: 0 1px 3px #0006;
+}
 b.wrong { color: var(--stop); }
 .tile.blank { color: #1b4796; text-decoration: underline; text-underline-offset: .1em; text-decoration-thickness: .08em; }
 .cell.tile.fresh.blank { color: #fff; }

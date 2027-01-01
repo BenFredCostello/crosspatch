@@ -117,6 +117,7 @@ try {
     await page.locator('.result, .score.active .turn:has-text("Your turn")').first().waitFor();
     if (await finished(page)) break;
     const s = await read(page);
+    let trying = null;
     const move = turns === 3 ? null : solve(s.board, s.rack);
     if (!move) {
       if (s.bag >= 2) {
@@ -130,6 +131,23 @@ try {
       }
     } else {
       plays++;
+      // Trying out words while it's the other player's turn.
+      if (turns === 2) {
+        const r = await read(rival);
+        trying = solve(r.board, r.rack);
+        if (trying) {
+          for (const [i, t] of trying.tiles.entries()) await putTile(rival, t, i % 2 === 1);
+          await rival.locator('.hint', { hasText: `✓ ` }).waitFor();
+          assert.match(await text(rival, '.hint'), new RegExp(`: ${trying.score} point`));
+          assert.equal(await rival.locator('[data-do=play]').count(), 0);
+          await shot(rival, '19-trying');
+          await rival.reload();
+          await rival.locator('.cell.mine').first().waitFor();
+        }
+      } else if (turns === 5) { // on a square that's about to be used
+        trying = { tiles: [{ cell: move.tiles[0].cell, letter: (await read(rival)).rack.replace(/_/g, '')[0] }] };
+        await putTile(rival, trying.tiles[0]);
+      }
       for (const [i, t] of move.tiles.entries()) await putTile(page, t, (turns + i) % 2 === 1);
       assert.match(await text(page, '[data-do=play]'), new RegExp(`Play ${move.score}$`));
       if (turns === 4) {
@@ -167,6 +185,14 @@ try {
       }
     }
     await page.locator('[data-do=tell]').first().waitFor({ timeout: 15_000 });
+    if (trying) {
+      await rival.locator('.score.active .turn', { hasText: 'Your turn' }).waitFor();
+      const covered = trying.tiles.some((t) => move.tiles.some((m) => m.cell === t.cell));
+      assert.equal(await rival.locator('.cell.mine').count(), covered ? 0 : trying.tiles.length);
+      if (covered) await rival.locator('#toast', { hasText: 'used one of your squares' }).waitFor();
+      else await rival.locator('[data-do=recall]').tap();
+      step(`tried out a word while waiting, and it ${covered ? 'came back when its square was used' : 'stayed put'}`);
+    }
     if (turns === 0) {
       await page.locator('[data-do=tell]').tap();
       const sent = await lastShared(page, page === ben ? 2 : 1);
@@ -175,6 +201,7 @@ try {
     }
     if (move) {
       const after = await read(page);
+      await rival.locator('.badge').getByText(String(move.score), { exact: true }).waitFor();
       if (!(await finished(page))) assert.equal(after.scores[0], s.scores[0] + move.score, `${who}'s score after ${move.word}`);
     }
     if (turns === 7 || turns === 12) { await Promise.all([page.reload(), rival.reload()]); await Promise.all([ben, mum].map((p) => p.locator('.board').waitFor())); step(`both refreshed after turn ${turns + 1}`); }

@@ -148,6 +148,13 @@ export function evaluate(board: string, tiles: Placement[], set: TileSet): Evalu
   return { words, bonus, score: words.reduce((sum, w) => sum + w.score, bonus) };
 }
 
+/** The squares of the longest word made by placing these tiles. The main word wins a tie. */
+export function longestWord(board: string, placed: number[]): number[] {
+  const down = placed.length > 1 && placed[0] % SIZE === placed[1] % SIZE;
+  const runs = (down ? [SIZE, 1] : [1, SIZE]).flatMap((step) => placed.map((cell) => runThrough([...board], cell, step)));
+  return runs.reduce((best, run) => (run.length > best.length ? run : best), []);
+}
+
 /** Bonus squares only count under tiles placed this turn. */
 function scoreWord(board: string[], cells: number[], placed: Set<number>, set: TileSet): ScoredWord {
   let sum = 0;
