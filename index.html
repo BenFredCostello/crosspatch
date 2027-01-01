@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8">
+  <title>Crosspatch</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="A word game for two.">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1f2a52">
+  <meta property="og:title" content="Crosspatch">
+  <meta property="og:description" content="A word game for two. Tap to open your game.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Crosspatch">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <script>
+    // iPhones give a home-screen app its own empty storage. Without a manifest they open it at
+    // the exact address it was saved from, which lets the private link sign the player back in.
+    if (!/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="./manifest.webmanifest">');
+    }
+  </script>
+</head>
+<body>
+  <div id="app"><p class="loading">Opening Crosspatch…</p></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <noscript>Crosspatch needs JavaScript turned on.</noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

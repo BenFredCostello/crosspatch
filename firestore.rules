@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// A "room" is a private table for two. Each seat (0 and 1) has a long random key,
+// which is the secret part of that player's private link. Showing the key for a seat
+// adds this device to the room's members. Everything else is for members only.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /rooms/{room} {
+      function roomPath() { return /databases/$(db)/documents/rooms/$(room); }
+      function mePath() { return /databases/$(db)/documents/rooms/$(room)/members/$(request.auth.uid); }
+      function signedIn() { return request.auth != null; }
+      function isMember() { return signedIn() && exists(mePath()); }
+      function seat() { return get(mePath()).data.seat; }
+      function validName(n) { return n is string && n.size() <= 20; }
+
+      allow get: if isMember();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['createdBy', 'createdAt', 'name0', 'name1'])
+        && request.resource.data.createdBy == request.auth.uid
+        && validName(request.resource.data.name0)
+        && request.resource.data.name1 == '';
+      // You can only change your own name.
+      allow update: if isMember()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name' + string(seat())])
+        && validName(request.resource.data.name0)
+        && validName(request.resource.data.name1);
+
+      match /keys/{n} {
+        // The inviter can look up the invite again to re-send it. Keys can't be changed.
+        allow get: if isMember() && (seat() == 0 || n == '1');
+        allow create: if signedIn()
+          && n in ['0', '1']
+          && !exists(roomPath())
+          && getAfter(roomPath()).data.createdBy == request.auth.uid
+          && request.resource.data.keys().hasOnly(['key'])
+          && request.resource.data.key.matches('^' + n + '[A-Za-z0-9]{24,40}$');
+      }
+
+      match /members/{uid} {
+        allow get: if signedIn() && uid == request.auth.uid;
+        allow create, update: if signedIn()
+          && uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['seat', 'key'])
+          && request.resource.data.seat in [0, 1]
+          && request.resource.data.key ==
+             getAfter(/databases/$(db)/documents/rooms/$(room)/keys/$(string(request.resource.data.seat))).data.key;
+      }
+
+      match /games/{game} {
+        function validGame(g) {
+          return g.keys().hasOnly(['v', 'status', 'turn', 'starter', 'board', 'racks', 'bag', 'scores', 'passes',
+              'log', 'deducted', 'winner', 'endReason', 'moveIds', 'createdAt', 'updatedAt'])
+            && g.v is int
+            && g.status in ['active', 'done']
+            && g.turn in [0, 1]
+            && g.board is string && g.board.size() == 225
+            && g.bag is string && g.bag.size() <= 100
+            && g.racks is list && g.racks.size() == 2
+            && g.scores is list && g.scores.size() == 2
+            && g.log is list && g.log.size() <= 1000
+            && g.updatedAt == request.time;
+        }
+        allow read: if isMember();
+        allow create: if signedIn() && existsAfter(mePath())
+          && validGame(request.resource.data)
+          && request.resource.data.v == 0
+          && request.resource.data.status == 'active';
+        // Only the player whose turn it is can write, and only the very next version.
+        allow update: if isMember()
+          && validGame(request.resource.data)
+          && resource.data.status == 'active'
+          && resource.data.turn == seat()
+          && request.resource.data.v == resource.data.v + 1
+          && request.resource.data.racks[1 - seat()] == resource.data.racks[1 - seat()]
+          && request.resource.data.starter == resource.data.starter
+          && request.resource.data.createdAt == resource.data.createdAt;
+      }
+    }
+  }
+}

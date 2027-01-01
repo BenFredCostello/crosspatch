@@ -1,0 +1,211 @@
+/** Everything that talks to Firebase. The rest of the app only sees these functions. */
+import { initializeApp } from 'firebase/app';
+import { connectAuthEmulator, getAuth, signInAnonymously } from 'firebase/auth';
+import {
+  collection, connectFirestoreEmulator, disableNetwork, doc, enableNetwork, getDoc, getFirestore, limit, onSnapshot,
+  orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch, type Timestamp,
+} from 'firebase/firestore';
+import { applyMove, newGame, other, type GameState, type Move, type Pair, type Seat } from './engine/rules';
+import { firebaseConfig } from './firebase-config';
+
+export interface GameDoc extends GameState {
+  /** Id of each player's latest move, so a repeated send is recognised and ignored. */
+  moveIds: Pair<string>;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+export interface Membership { room: string; key: string; seat: Seat }
+export interface RoomView { names: Pair<string>; games: Map<string, GameDoc> }
+
+/** The game moved on while this move was being sent (for example, in another tab). */
+export class StaleError extends Error {}
+
+const EMULATOR = import.meta.env.VITE_EMULATOR === '1';
+const app = initializeApp(EMULATOR ? { apiKey: 'demo', projectId: 'demo-crosspatch' } : firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+if (EMULATOR) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Runs something that needs the network. One dropped request is enough for Firebase to say
+ * "offline", so that is tried again a few times. Gives up after 25 seconds. Everything
+ * wrapped in this is safe to repeat.
+ */
+function online<T>(work: () => Promise<T>): Promise<T> {
+  let over = false;
+  const attempt = async (n: number): Promise<T> => {
+    try {
+      return await work();
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (over || n >= 4 || !(code === 'unavailable' || code === 'auth/network-request-failed')) throw e;
+      await wait(500 * n);
+      return attempt(n + 1);
+    }
+  };
+  const limit = wait(25_000).then(() => { over = true; throw new Error('timed out'); });
+  return Promise.race([attempt(1), limit]);
+}
+
+async function uid(): Promise<string> {
+  await auth.authStateReady();
+  return (auth.currentUser ?? (await signInAnonymously(auth)).user).uid;
+}
+
+/** Random numbers from the browser's secure source, for keys and for shuffling. */
+const random = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+function randomId(length: number): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return Array.from({ length }, () => chars[Math.floor(random() * chars.length)]).join('');
+}
+
+export const seatOfKey = (key: string): Seat => (key[0] === '0' ? 0 : 1);
+
+// ---------- Remembering this device's player ----------
+
+const STORAGE = 'crosspatch:rooms';
+export function memberships(): Membership[] {
+  try {
+    const list: { room: string; key: string }[] = JSON.parse(localStorage.getItem(STORAGE) ?? '[]');
+    return list.map(({ room, key }) => ({ room, key, seat: seatOfKey(key) }));
+  } catch {
+    return [];
+  }
+}
+export const membership = (room: string) => memberships().find((m) => m.room === room);
+function remember(room: string, key: string): Membership {
+  const rest = memberships().filter((m) => m.room !== room).map(({ room, key }) => ({ room, key }));
+  localStorage.setItem(STORAGE, JSON.stringify([{ room, key }, ...rest]));
+  return { room, key, seat: seatOfKey(key) };
+}
+
+// ---------- Rooms ----------
+
+const freshGame = (starter: Seat) => ({
+  ...newGame(starter, random), moveIds: ['', ''], createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+});
+
+export async function createRoom(name: string): Promise<{ room: string; game: string }> {
+  const me = await online(uid);
+  const room = randomId(20), game = randomId(12);
+  const keys = [`0${randomId(24)}`, `1${randomId(24)}`];
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'rooms', room), { createdBy: me, createdAt: serverTimestamp(), name0: name, name1: '' });
+  batch.set(doc(db, 'rooms', room, 'keys', '0'), { key: keys[0] });
+  batch.set(doc(db, 'rooms', room, 'keys', '1'), { key: keys[1] });
+  batch.set(doc(db, 'rooms', room, 'members', me), { seat: 0, key: keys[0] });
+  batch.set(doc(db, 'rooms', room, 'games', game), freshGame(0));
+  await online(() => batch.commit());
+  remember(room, keys[0]);
+  return { room, game };
+}
+
+const claim = async (room: string, key: string) =>
+  setDoc(doc(db, 'rooms', room, 'members', await uid()), { seat: seatOfKey(key), key });
+
+/** Opens a private link. Fails if the key is wrong. */
+export async function joinRoom(room: string, key: string): Promise<{ member: Membership; names: Pair<string> }> {
+  await online(() => claim(room, key));
+  const data = (await online(() => getDoc(doc(db, 'rooms', room)))).data()!;
+  return { member: remember(room, key), names: [data.name0, data.name1] };
+}
+
+export const setName = (m: Membership, name: string) =>
+  online(() => updateDoc(doc(db, 'rooms', m.room), { [`name${m.seat}`]: name }));
+
+/** The other player's private link key. Only the person who sent the invite can look it up. */
+export async function inviteKey(room: string): Promise<string> {
+  return (await online(() => getDoc(doc(db, 'rooms', room, 'keys', '1')))).data()!.key;
+}
+
+/** Live updates for a room and its games. */
+export function watchRoom(m: Membership, onChange: (view: RoomView) => void, onError: (e: Error) => void): () => void {
+  let stops: (() => void)[] = [];
+  let stopped = false;
+  let reclaimed = false;
+  const view: Partial<RoomView> = {};
+  const emit = () => view.names && view.games && onChange(view as RoomView);
+
+  const start = () => {
+    stops = [
+      onSnapshot(doc(db, 'rooms', m.room), (snap) => {
+        const d = snap.data();
+        if (d) { view.names = [d.name0, d.name1]; emit(); }
+      }, failed),
+      onSnapshot(query(collection(db, 'rooms', m.room, 'games'), orderBy('updatedAt', 'desc'), limit(60)), (snap) => {
+        // `updatedAt` is briefly empty while our own new game is being saved.
+        view.games = new Map(snap.docs.map((d) => [d.id, d.data({ serverTimestamps: 'estimate' }) as GameDoc]));
+        emit();
+      }, failed),
+    ];
+  };
+  // If the browser has given us a new anonymous sign-in, the saved key lets us back in.
+  const failed = async (e: Error) => {
+    if (stopped) return;
+    if (reclaimed) return onError(e);
+    reclaimed = true;
+    stops.forEach((s) => s());
+    try {
+      await claim(m.room, m.key);
+      if (!stopped) start();
+    } catch (e2) {
+      onError(e2 as Error);
+    }
+  };
+  online(uid).then(() => { if (!stopped) start(); }, onError);
+  return () => { stopped = true; stops.forEach((s) => s()); };
+}
+
+/** Phones often drop the connection while asleep. This makes a fresh one. */
+export async function reconnect(): Promise<void> {
+  await disableNetwork(db);
+  await enableNetwork(db);
+}
+
+// ---------- Games ----------
+
+/**
+ * Saves one turn. The move runs against the latest saved game inside a transaction, so
+ * sending it twice (double tap, two tabs, a lost reply) still only counts once.
+ */
+export async function submitMove(
+  m: Membership, game: string, version: number, move: Move, isWord: (w: string) => boolean,
+): Promise<void> {
+  const ref = doc(db, 'rooms', m.room, 'games', game);
+  const moveId = `${version}:${JSON.stringify(move)}`;
+  await online(() => runTransaction(db, async (tx) => {
+    const saved = (await tx.get(ref)).data() as GameDoc;
+    if (saved.moveIds[m.seat] === moveId) return; // already saved
+    if (saved.v !== version) throw new StaleError();
+    const { moveIds, createdAt, updatedAt: _, ...state } = saved;
+    const ids: Pair<string> = [...moveIds];
+    ids[m.seat] = moveId;
+    tx.set(ref, { ...applyMove(state, m.seat, move, isWord, random), moveIds: ids, createdAt, updatedAt: serverTimestamp() });
+  }));
+}
+
+/** Starts another game with the same person. */
+export async function startGame(m: Membership, starter: Seat): Promise<string> {
+  await online(uid);
+  const game = randomId(12);
+  await online(() => setDoc(doc(db, 'rooms', m.room, 'games', game), freshGame(starter)));
+  return game;
+}
+
+export const rematchId = (game: string) => `${game.replace(/-r\d+$/, '')}-r${Number(/-r(\d+)$/.exec(game)?.[1] ?? 0) + 1}`;
+
+/** Both players can press Rematch at once and still land in the same new game. */
+export async function rematch(m: Membership, game: string, starter: Seat): Promise<string> {
+  await online(uid);
+  const id = rematchId(game);
+  const ref = doc(db, 'rooms', m.room, 'games', id);
+  await online(() => runTransaction(db, async (tx) => {
+    if (!(await tx.get(ref)).exists()) tx.set(ref, freshGame(other(starter)));
+  }));
+  return id;
+}
