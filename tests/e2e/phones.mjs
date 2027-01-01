@@ -6,11 +6,12 @@ import { preview } from 'vite';
 export async function setUp(port) {
   const shots = process.env.SHOTS ?? 'test-results';
   mkdirSync(shots, { recursive: true });
-  const site = await preview({ preview: { port, strictPort: true }, logLevel: 'error' });
+  const live = process.env.SITE; // set to test a published site instead of the local build
+  const site = live ? null : await preview({ preview: { port, strictPort: true }, logLevel: 'error' });
   const [safari, chrome] = await Promise.all([webkit.launch(), chromium.launch()]);
   const pages = [];
   return {
-    base: `http://localhost:${port}/`,
+    base: live ?? `http://localhost:${port}/`,
     pages,
     step: (s) => console.log(`[${(performance.now() / 1000).toFixed(1)}s] ${s}`),
     shot: (page, name) => page.screenshot({ path: `${shots}/${name}.png` }),
@@ -25,11 +26,17 @@ export async function setUp(port) {
       const page = await ctx.newPage();
       page.errors = [];
       page.on('pageerror', (e) => page.errors.push(String(e)));
+      // Printed if a test fails.
+      page.log = [];
+      const note = (s) => page.log.push(`${(performance.now() / 1000).toFixed(1)}s ${s.slice(0, 500)}`);
+      page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') note(m.text()); });
+      page.on('requestfailed', (r) => note(`failed: ${r.method()} ${r.url().slice(0, 110)} ${r.failure()?.errorText}`));
+      page.on('response', async (r) => { if (r.status() >= 400) note(`${r.status()} ${r.url().slice(0, 110)} ${await r.text().catch(() => '')}`); });
       page.setDefaultTimeout(10_000);
       pages.push(page);
       return page;
     },
-    tearDown: () => Promise.allSettled([safari.close(), chrome.close(), site.close()]),
+    tearDown: () => Promise.allSettled([safari.close(), chrome.close(), site?.close()]),
   };
 }
 

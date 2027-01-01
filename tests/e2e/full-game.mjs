@@ -186,10 +186,10 @@ try {
   await shot(ben, '12-finished-ben'); await shot(mum, '13-finished-mum');
 
   // The saved record has exactly one entry per turn taken.
-  const [, , room, game] = new URL(ben.url()).hash.split('/');
-  const saved = await (await fetch(`http://127.0.0.1:8080/v1/projects/demo-crosspatch/databases/(default)/documents/rooms/${room}/games/${game}`, { headers: { Authorization: 'Bearer owner' } })).json();
-  assert.equal(Number(saved.fields.v.integerValue), turns);
-  assert.equal(saved.fields.log.arrayValue.values.length, turns);
+  await more(ben, 'Moves so far');
+  await ben.locator('.log li').first().waitFor();
+  assert.equal(await ben.locator('.log li').count(), turns);
+  await ben.getByRole('button', { name: 'Close' }).tap();
   step('no turn was lost or counted twice');
 
   // ---------- Rematch ----------
@@ -204,7 +204,7 @@ try {
 } catch (e) {
   failed = e;
   await Promise.allSettled([shot(ben, 'fail-ben'), shot(mum, 'fail-mum')]);
-  console.error(e, ben.errors, mum.errors);
+  console.error(e, ben.errors, mum.errors, ben.log, mum.log);
 }
 await Promise.allSettled([t.tearDown(), vite.close()]);
 process.exit(failed ? 1 : 0);

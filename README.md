@@ -58,6 +58,10 @@ npm run test:e2e      # a whole game between two phone-sized browsers
 `test:e2e` needs a build that uses the emulators: run `npx vite build` with the environment
 variable `VITE_EMULATOR` set to `1` first.
 
+To run the same browser tests against the published site, set the environment variable `SITE` to its
+address. They leave a couple of finished test games in the real database. After publishing new
+security rules, wait about 10 minutes first: some of Google's servers keep using the old ones.
+
 ## Credits
 
 Word list: ENABLE (public domain) and SCOWL, © Kevin Atkinson. See `words/LICENSES.txt`.

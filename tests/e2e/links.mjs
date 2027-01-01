@@ -116,7 +116,7 @@ try {
   step('LINKS: ALL PASSED');
 } catch (e) {
   failed = e;
-  console.error('LINKS FAILED', e, t.pages.map((p) => p.errors));
+  console.error('LINKS FAILED', e, t.pages.map((p) => [p.errors, p.log]));
   await Promise.allSettled(t.pages.map((p, i) => shot(p, `fail-links-${i}`)));
 }
 await t.tearDown();
