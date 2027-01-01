@@ -27,6 +27,41 @@ try {
   await newPhone.locator('.rack [data-tile]').nth(6).waitFor();
   step('private link works on a new phone');
 
+  // Dragging with a finger: the tile floats above it, snaps to a square, and ignores a wobble on release.
+  const touch = await newPhone.context().newCDPSession(newPhone);
+  const middle = async (sel) => { const b = await newPhone.locator(sel).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const finger = (type, x, y) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  for (const [slot, cell] of [[0, 112], [1, 0], [2, 224], [3, 14]]) { // the centre and three corners
+    const [x, y] = await middle(`.game > .rack [data-tile="${slot}"]`);
+    const [cx, cy] = await middle(`.cell[data-cell="${cell}"]`);
+    await finger('touchStart', x, y);
+    for (let i = 1; i <= 6; i++) await finger('touchMove', x + ((cx - x) * i) / 6, y + ((cy + 50 - y) * i) / 6);
+    await finger('touchMove', cx + (cx < 200 ? 15 : -15), cy + 50);
+    await newPhone.locator(`.cell.target[data-cell="${cell}"]`).waitFor({ timeout: 2000 });
+    if (slot === 0) await shot(newPhone, '16-dragging');
+    await finger('touchEnd');
+    await newPhone.locator(`.cell.mine[data-cell="${cell}"]`).waitFor({ timeout: 2000 });
+  }
+  await newPhone.locator('[data-do=recall]').tap();
+  await newPhone.locator('.cell.mine').waitFor({ state: 'detached', timeout: 2000 }); // the first tap after a drag works
+  step('dragging with a finger is accurate');
+
+  // Tap a square, turn the arrow, then tap letters. They skip nothing and run down.
+  await newPhone.locator('.cell[data-cell="97"]').tap();
+  await newPhone.locator('.cell.cursor[data-cell="97"]', { hasText: '→' }).tap();
+  await newPhone.locator('.cell.cursor[data-cell="97"]', { hasText: '↓' }).waitFor();
+  for (let i = 0; i < 3; i++) {
+    await newPhone.locator('.game > .rack [data-tile]').first().tap();
+    const letters = newPhone.locator('.letters button[value="E"]');
+    if (await letters.count()) await letters.tap();
+    await newPhone.locator(`.cell.mine[data-cell="${97 + i * 15}"]`).waitFor({ timeout: 2000 });
+  }
+  await newPhone.locator('.cell.cursor[data-cell="142"]').waitFor();
+  await shot(newPhone, '17-arrow');
+  await newPhone.locator('[data-do=recall]').tap();
+  assert.equal(await newPhone.locator('.cell.cursor').count(), 0);
+  step('tapping a square then letters spells a word');
+
   // Strangers.
   const stranger = await t.phone('chrome');
   await stranger.goto(game);

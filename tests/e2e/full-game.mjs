@@ -9,6 +9,7 @@ import { lastShared, more, setUp, startAndJoin } from './phones.mjs';
 
 const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
 const { evaluate } = await vite.ssrLoadModule('/src/engine/rules.ts');
+const { CURRENT } = await vite.ssrLoadModule('/src/engine/layout.ts');
 const t = await setUp(4178);
 const { step, shot } = t;
 const known = new Set(readFileSync('words/base-words.txt', 'utf8').toUpperCase().split('\n'));
@@ -40,7 +41,7 @@ function solve(board, rack) {
         }
         if (!ok || !tiles.length) continue;
         try {
-          const e = evaluate(board, tiles);
+          const e = evaluate(board, tiles, CURRENT);
           if ((!best || e.score > best.score) && e.words.every((x) => known.has(x.word))) best = { tiles, score: e.score, word: w };
         } catch { /* illegal spot */ }
       }
@@ -93,7 +94,8 @@ try {
   const bad = [...first.rack.replace(/_/g, '')].flatMap((a, i, r) => r.filter((_, j) => j !== i).map((b) => a + b)).find((w) => !known.has(w) && !['QI', 'ZA', 'OK', 'EW'].includes(w));
   await putTile(ben, { cell: 112, letter: bad[0] });
   await putTile(ben, { cell: 113, letter: bad[1] }, true);
-  assert.match(await text(ben, '.hint'), new RegExp(`${bad}: \\d+ point`));
+  await ben.locator('.hint .wrong', { hasText: `${bad} isn’t in the word list` }).waitFor();
+  assert.equal(await ben.locator('.cell.wrong').count(), 2);
   await shot(ben, '04-preview');
   await ben.locator('[data-do=play]').tap();
   await ben.locator('#toast.error', { hasText: `${bad} isn’t in the word list` }).waitFor();

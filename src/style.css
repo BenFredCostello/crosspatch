@@ -96,6 +96,8 @@ body.playing { overflow: hidden; }
 @container (min-width: 520px) { .cell.tile sub { display: block; } }
 .cell.tile.fresh { background: var(--fresh); box-shadow: inset 0 -2px 0 var(--fresh-edge); }
 .cell.tile.mine { background: #fff; box-shadow: none; border: 2px dashed var(--ink); }
+.cell.tile.mine.wrong { border: 2px solid var(--stop); background: #fde6ea; }
+b.wrong { color: var(--stop); }
 .tile.blank { color: #2450a0; text-decoration: underline; text-underline-offset: .1em; text-decoration-thickness: .08em; }
 /* Each bonus is a two-tone quilt patch. */
 .b2L { background: linear-gradient(135deg, #bfe0f7 50%, #a5d0ef 50%); }
@@ -103,7 +105,9 @@ body.playing { overflow: hidden; }
 .b2W { background: linear-gradient(135deg, #f9c3d0 50%, #f3aabb 50%); }
 .b3W { background: linear-gradient(135deg, #b3213f 50%, #981a35 50%); color: #fff; }
 .cell.centre { font-size: 5cqw; }
-.cell.target { outline: 3px solid var(--go); outline-offset: -2px; z-index: 1; background: #b9f0dc; color: transparent; }
+.cell.target { overflow: visible; outline: 3px solid var(--go); z-index: 1; background: #b9f0dc; font-size: 0; }
+.cell.target::after { content: attr(data-letter); font-size: 4.9cqw; color: #141b38; }
+.cell.cursor { outline: 3px solid var(--go); outline-offset: -2px; z-index: 1; background: #b9f0dc; color: #141b38; font-size: 5.2cqw; }
 .hint { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.6rem; padding: 0 .35rem; line-height: 1.2; }
 .zoom-btn { flex: none; min-height: 2.5rem; padding: 0 .8rem; border: 2px solid var(--line); border-radius: .5rem; background: var(--card); font-weight: 700; font-size: 1rem; }
 .rack { display: grid; grid-template-columns: repeat(7, minmax(0, 3.6rem)); justify-content: center; gap: .3rem; padding: 0 .15rem; }
@@ -112,6 +116,7 @@ body.playing { overflow: hidden; }
 .tile.selected { transform: translateY(-6px); outline: 4px solid var(--go); }
 .lifted { opacity: .25; }
 .ghost { position: fixed; z-index: 20; left: 0; top: 0; width: 3.2rem; height: 3.2rem; font-size: 1.9rem; pointer-events: none; box-shadow: 0 6px 14px #1f2a5266; }
+.ghost.over { opacity: .55; }
 .actions { display: flex; gap: .35rem; align-items: stretch; padding: 0 .15rem; }
 .actions .btn { flex: 1; width: auto; margin: 0; min-height: 3.5rem; font-size: 1.2rem; line-height: 1.15; padding: .3rem .6rem; }
 .btn.faded { opacity: .65; }

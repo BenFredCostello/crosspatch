@@ -1,7 +1,7 @@
 /** The game screen: board, rack, dragging and tapping, and sending moves. */
 import { capital, gamesIn, hasJoined, linkForThem, theirName, type Room } from './app';
-import { BLANK, BONUSES, CELLS, CENTRE, points, RACK_SIZE, SIZE } from './engine/layout';
-import { evaluate, other, RuleError, type GameState, type LogEntry, type Move, type Placement, type Seat } from './engine/rules';
+import { BLANK, CELLS, CENTRE, CURRENT, points, RACK_SIZE, setFor, SIZE, type TileSet } from './engine/layout';
+import { evaluate, other, RuleError, type GameState, type LogEntry, type Move, type Placement, type ScoredWord, type Seat } from './engine/rules';
 import { showHelp } from './help';
 import { reconnect, rematchId, StaleError, submitMove, type GameDoc } from './store';
 import { $, confirmBox, dialog, esc, icons, plural, share, toast } from './ui';
@@ -9,6 +9,15 @@ import { loadWords } from './words';
 
 /** One of our own tiles. `cell` is null while it's on the rack. `as` is the letter chosen for a blank. */
 interface Tile { ch: string; cell: number | null; as: string | null }
+
+/** A tile being dragged. `target` is the square it will land on. */
+interface Drag {
+  tile: Tile; el: HTMLElement; touch: boolean; startX: number; startY: number; x: number; y: number;
+  ghost: HTMLElement | null; target: number | null; scroll: number;
+}
+
+/** How far above the finger a dragged tile floats, so the square under it can be seen. */
+const LIFT = 50;
 
 const BONUS_NAMES = { '2L': 'double letter', '3L': 'triple letter', '2W': 'double word', '3W': 'triple word' };
 
@@ -29,12 +38,17 @@ export class GameScreen {
   private g!: GameDoc;
   private tiles: Tile[] = [];
   private version = -1;
+  private set: TileSet = CURRENT;
+  /** Checks a word. Null until the word list has loaded. */
+  private isWord: ((word: string) => boolean) | null = null;
   private selected: Tile | null = null;
+  /** The square the next tapped letter goes on, and which way the word runs. */
+  private cursor: { cell: number; down: boolean } | null = null;
   private zoom = false;
   /** The version being replaced while a move is on its way, otherwise null. */
   private sending: number | null = null;
   private slow = false;
-  private drag: { tile: Tile; x: number; y: number; ghost: HTMLElement | null; touch: boolean; el: HTMLElement } | null = null;
+  private drag: Drag | null = null;
   private justDragged = false;
   private stop = new AbortController();
 
@@ -44,7 +58,13 @@ export class GameScreen {
     app.addEventListener('pointerdown', (e) => this.dragStart(e), on);
     window.addEventListener('pointermove', (e) => this.dragMove(e), on);
     window.addEventListener('pointerup', (e) => this.dragEnd(e), on);
+    // Without this, Chrome takes a quick drag for a flick and then ignores the next tap.
+    window.addEventListener('touchmove', (e) => { if (this.drag?.ghost && e.cancelable) e.preventDefault(); }, { ...on, passive: false });
     window.addEventListener('pointercancel', () => this.dragCancel(), on);
+    loadWords().then((isWord) => {
+      this.isWord = isWord;
+      if (this.g && !this.drag && !this.stop.signal.aborted) this.render();
+    }, () => {}); // without it, words are still checked when they're played
   }
   close(): void {
     this.dragCancel();
@@ -77,6 +97,7 @@ export class GameScreen {
       return;
     }
     this.g = g;
+    this.set = setFor(g);
     if (g.v !== this.version) this.syncTiles();
     if (this.sending !== null && g.v > this.sending) this.sending = null;
     if (!this.drag?.ghost) this.render();
@@ -104,6 +125,7 @@ export class GameScreen {
     this.tiles = [...next, ...left.map((ch) => ({ ch, cell: null, as: null }))];
     this.version = this.g.v;
     this.selected = null;
+    this.cursor = null;
     this.save();
   }
   private save(): void {
@@ -113,7 +135,7 @@ export class GameScreen {
   private changed(): void { this.save(); this.render(); }
 
   private async place(tile: Tile, cell: number): Promise<void> {
-    if (this.g.board[cell] !== '.' || this.tiles.some((t) => t.cell === cell)) return this.render();
+    if (this.taken(cell)) return this.render();
     if (tile.ch === BLANK && !tile.as) {
       const version = this.version;
       const letter = await dialog(`<h2>Which letter?</h2><div class="letters">${[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
@@ -126,6 +148,16 @@ export class GameScreen {
     this.changed();
   }
   private recall(tile: Tile): void { tile.cell = null; tile.as = null; }
+
+  /** How the tiles on the board would score now, and any words that aren't allowed. */
+  private preview(): { score: number; words: string[]; bad: ScoredWord[] } | { problem: string } {
+    try {
+      const { score, words } = evaluate(this.g.board, this.placed, this.set);
+      return { score, words: words.map((w) => w.word), bad: this.isWord ? words.filter((w) => !this.isWord!(w.word)) : [] };
+    } catch (e) {
+      return { problem: (e as Error).message };
+    }
+  }
 
   // ---------- Drawing ----------
 
@@ -159,21 +191,24 @@ export class GameScreen {
 
   private cells(last: LogEntry | undefined): string {
     const mine = new Map(this.tiles.flatMap((t, i) => (t.cell === null ? [] : [[t.cell, i] as const])));
+    const preview = this.preview();
+    const wrong = new Set('bad' in preview ? preview.bad.flatMap((w) => w.cells) : []);
     const fresh = new Set(last?.type === 'play' ? last.cells : []);
     let html = '';
     for (let c = 0; c < CELLS; c++) {
       const where = `row ${Math.floor(c / SIZE) + 1}, column ${(c % SIZE) + 1}`;
       const ch = this.g.board[c];
       const i = mine.get(c);
+      const arrow = this.cursor?.cell === c ? (this.cursor.down ? '↓' : '→') : '';
       if (ch !== '.') {
-        html += `<div class="cell tile ${fresh.has(c) ? 'fresh' : ''} ${ch >= 'a' ? 'blank' : ''}" data-cell="${c}" role="img" aria-label="${ch.toUpperCase()}, ${where}">${ch.toUpperCase()}<sub>${points(ch) || ''}</sub></div>`;
+        html += `<div class="cell tile ${fresh.has(c) ? 'fresh' : ''} ${ch >= 'a' ? 'blank' : ''}" data-cell="${c}" role="img" aria-label="${ch.toUpperCase()}, ${where}">${ch.toUpperCase()}<sub>${points(ch, this.set) || ''}</sub></div>`;
       } else if (i !== undefined) {
         const t = this.tiles[i];
         const letter = t.as ?? t.ch;
-        html += `<button class="cell tile mine ${t.as ? 'blank' : ''}" data-tile="${i}" data-cell="${c}" aria-label="Your ${letter}, ${where}. Tap to take back">${letter}<sub>${points(t.ch) || ''}</sub></button>`;
+        html += `<button class="cell tile mine ${t.as ? 'blank' : ''} ${wrong.has(c) ? 'wrong' : ''}" data-tile="${i}" data-cell="${c}" aria-label="Your ${letter}, ${where}. Tap to take back">${letter}<sub>${points(t.ch, this.set) || ''}</sub></button>`;
       } else {
-        const b = BONUSES.get(c);
-        html += `<button class="cell ${b ? `b${b}` : ''} ${c === CENTRE ? 'centre' : ''}" data-cell="${c}" tabindex="-1" aria-label="${c === CENTRE ? 'Centre star, ' : ''}${b ? `${BONUS_NAMES[b]}, ` : ''}${where}">${c === CENTRE ? '★' : b ?? ''}</button>`;
+        const b = this.set.bonuses.get(c);
+        html += `<button class="cell ${b ? `b${b}` : ''} ${c === CENTRE ? 'centre' : ''} ${arrow ? 'cursor' : ''}" data-cell="${c}" tabindex="-1" aria-label="${arrow ? 'Next letter goes here, ' : ''}${c === CENTRE ? 'Centre star, ' : ''}${b ? `${BONUS_NAMES[b]}, ` : ''}${where}">${arrow || (c === CENTRE ? '★' : b ?? '')}</button>`;
       }
     }
     return html;
@@ -184,7 +219,7 @@ export class GameScreen {
     for (let i = 0; i < RACK_SIZE; i++) {
       const t = this.tiles[i];
       html += t && t.cell === null
-        ? `<button class="tile ${t === this.selected ? 'selected' : ''}" data-tile="${i}" aria-pressed="${t === this.selected}" aria-label="${t.ch === BLANK ? 'Blank tile' : `${t.ch}, ${plural(points(t.ch), 'point')}`}">${t.ch === BLANK ? '' : `${t.ch}<sub>${points(t.ch)}</sub>`}</button>`
+        ? `<button class="tile ${t === this.selected ? 'selected' : ''}" data-tile="${i}" aria-pressed="${t === this.selected}" aria-label="${t.ch === BLANK ? 'Blank tile' : `${t.ch}, ${plural(points(t.ch, this.set), 'point')}`}">${t.ch === BLANK ? '' : `${t.ch}<sub>${points(t.ch, this.set)}</sub>`}</button>`
         : `<div class="slot" data-slot="${i}"></div>`;
     }
     return html;
@@ -196,14 +231,16 @@ export class GameScreen {
     if (!this.myTurn) return hasJoined(this.room) ? `Waiting for ${esc(this.name)}` : 'Waiting for them to join';
     if (this.selected) return this.selected.ch === BLANK ? 'This can be any letter. Tap a square.' : 'Now tap a square';
     const placed = this.placed;
+    if (this.cursor && !placed.length) return 'Tap your letters in order. Tap the arrow to turn it.';
     if (!placed.length) return 'Tap a tile, then tap a square';
-    try {
-      const e = evaluate(this.g.board, placed);
-      const more = e.words.length - 1;
-      return `<b>${e.words[0].word}${more ? ` + ${more} more` : ''}: ${plural(e.score, 'point')}</b>`;
-    } catch (e) {
-      return esc((e as Error).message);
+    const p = this.preview();
+    if ('problem' in p) return esc(p.problem);
+    if (p.bad.length) {
+      const bad = [...new Set(p.bad.map((w) => w.word))];
+      return `<b class="wrong">${bad.join(', ')} ${bad.length === 1 ? 'isn’t' : 'aren’t'} in the word list</b>`;
     }
+    const more = p.words.length - 1;
+    return `<b>${this.isWord ? '✓ ' : ''}${p.words[0]}${more ? ` + ${more} more` : ''}: ${plural(p.score, 'point')}</b>`;
   }
 
   private buttons(): string {
@@ -214,8 +251,8 @@ export class GameScreen {
       return `<div class="actions">${button('shuffle', icons.shuffle, 'Shuffle')}${button('more', icons.more, 'More')}
         <button class="btn primary" data-do="tell">${hasJoined(this.room) ? `Tell ${esc(this.name)} it’s their turn` : 'Send the invite'}</button></div>`;
     }
-    let score = '';
-    try { score = ` ${evaluate(this.g.board, this.placed).score}`; } catch { /* not a legal position yet */ }
+    const p = this.preview();
+    const score = 'score' in p && !p.bad.length ? ` ${p.score}` : '';
     return `<div class="actions">${button('shuffle', icons.shuffle, 'Shuffle', busy)}
       ${button('recall', icons.recall, 'Take back', busy || !this.placed.length)}${button('more', icons.more, 'More', busy)}
       <button class="btn primary ${score ? '' : 'faded'}" data-do="play" ${busy ? 'disabled' : ''}>${busy ? 'Sending…' : `Play${score}`}</button></div>`;
@@ -242,13 +279,45 @@ export class GameScreen {
     if (el.dataset.tile) {
       const tile = this.tiles[Number(el.dataset.tile)];
       if (tile.cell !== null) {
+        if (this.cursor) this.cursor.cell = tile.cell; // so the next letter replaces it
         this.recall(tile);
         return this.changed();
       }
+      if (this.cursor) return void this.placeAtCursor(tile);
       this.selected = this.selected === tile ? null : tile;
       return this.render();
     }
-    if (this.selected) void this.place(this.selected, Number(el.dataset.cell));
+    const cell = Number(el.dataset.cell);
+    if (this.selected) return void this.place(this.selected, cell);
+    if (this.g.board[cell] !== '.') return;
+    if (this.cursor?.cell === cell) this.cursor.down = !this.cursor.down;
+    else this.cursor = { cell, down: this.likelyDown(cell) };
+    this.render();
+  }
+
+  private taken(cell: number, except?: Tile): boolean {
+    return this.g.board[cell] !== '.' || this.tiles.some((t) => t.cell === cell && t !== except);
+  }
+
+  /** Guesses which way a word starting here runs: on from the tile before it, otherwise across. */
+  private likelyDown(cell: number): boolean {
+    const left = cell % SIZE > 0 && this.taken(cell - 1);
+    const above = cell >= SIZE && this.taken(cell - SIZE);
+    return above && !left;
+  }
+
+  private async placeAtCursor(tile: Tile): Promise<void> {
+    const at = this.cursor!;
+    await this.place(tile, at.cell);
+    if (tile.cell !== at.cell) return; // no letter was chosen for a blank
+    // Move on to the next empty square, or stop at the edge of the board.
+    let { cell } = at;
+    do {
+      const edge = at.down ? cell >= CELLS - SIZE : cell % SIZE === SIZE - 1;
+      cell = edge ? -1 : cell + (at.down ? SIZE : 1);
+    } while (cell >= 0 && this.taken(cell));
+    this.cursor = cell < 0 ? null : { cell, down: at.down };
+    this.render();
   }
 
   private async action(act: string): Promise<void> {
@@ -274,6 +343,7 @@ export class GameScreen {
       case 'recall':
         this.tiles.forEach((t) => this.recall(t));
         this.selected = null;
+        this.cursor = null;
         return this.changed();
       case 'tell': return this.tell();
       case 'more': return this.more();
@@ -319,7 +389,7 @@ export class GameScreen {
     let letters = '';
     const max = this.g.bag.length;
     const ok = await dialog(`<h2>Swap tiles</h2><p>Tap the tiles you want to swap. This uses your turn.${max < RACK_SIZE ? ` You can swap up to ${max}.` : ''}</p>
-      <div class="rack">${this.tiles.map((t) => `<button type="button" class="tile" data-swap="${t.ch}" aria-pressed="false" aria-label="${t.ch === BLANK ? 'Blank tile' : t.ch}">${t.ch === BLANK ? '' : `${t.ch}<sub>${points(t.ch)}</sub>`}</button>`).join('')}</div>
+      <div class="rack">${this.tiles.map((t) => `<button type="button" class="tile" data-swap="${t.ch}" aria-pressed="false" aria-label="${t.ch === BLANK ? 'Blank tile' : t.ch}">${t.ch === BLANK ? '' : `${t.ch}<sub>${points(t.ch, this.set)}</sub>`}</button>`).join('')}</div>
       <button value="yes" class="btn primary" disabled>Swap</button><button value="" class="btn">Go back</button>`, (el) => {
       el.addEventListener('click', (e) => {
         const tile = (e.target as Element).closest<HTMLElement>('[data-swap]');
@@ -340,13 +410,14 @@ export class GameScreen {
     if (this.sending !== null || !this.myTurn) return;
     const version = this.version;
     try {
-      if (move.type === 'play') evaluate(this.g.board, move.tiles); // quick answer before any loading
+      if (move.type === 'play') evaluate(this.g.board, move.tiles, this.set); // quick answer before any loading
     } catch (e) {
       return toast((e as Error).message, 'error');
     }
     this.sending = version;
     this.slow = false;
     this.selected = null;
+    this.cursor = null;
     this.render();
     const slowTimer = setTimeout(() => { this.slow = true; if (this.sending !== null && !this.stop.signal.aborted) this.render(); }, 6000);
     try {
@@ -374,70 +445,116 @@ export class GameScreen {
     this.justDragged = false; // a new touch, so its click is a real one
     const el = (e.target as Element).closest<HTMLElement>('[data-tile]');
     if (!el || !this.g || e.button !== 0 || this.drag || this.sending !== null) return;
-    this.drag = { tile: this.tiles[Number(el.dataset.tile)], x: e.clientX, y: e.clientY, ghost: null, touch: e.pointerType !== 'mouse', el };
+    this.drag = {
+      tile: this.tiles[Number(el.dataset.tile)], el, touch: e.pointerType !== 'mouse',
+      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, ghost: null, target: null, scroll: 0,
+    };
   }
 
   private dragMove(e: PointerEvent): void {
     const d = this.drag;
     if (!d) return;
+    [d.x, d.y] = [e.clientX, e.clientY];
     if (!d.ghost) {
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 7) return;
+      if (Math.hypot(d.x - d.startX, d.y - d.startY) < 7) return;
       d.ghost = d.el.cloneNode(true) as HTMLElement;
       d.ghost.className = `tile ghost ${d.tile.as ? 'blank' : ''}`;
       document.body.append(d.ghost);
       d.el.classList.add('lifted');
+      if (this.zoom) d.scroll = window.setInterval(() => this.scrollAtEdge(), 16);
     }
-    const [x, y] = this.ghostAt(e);
-    d.ghost.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
-    this.app.querySelectorAll('.target').forEach((c) => c.classList.remove('target'));
-    const cell = this.cellAt(e);
-    if (cell !== null) $(`.cell[data-cell="${cell}"]`, this.app)?.classList.add('target');
+    this.dragUpdate();
   }
 
-  /** On a touch screen the tile floats above the finger, so you can see where it will land. */
-  private ghostAt(e: PointerEvent): [number, number] { return [e.clientX, e.clientY - (this.drag!.touch ? 38 : 0)]; }
-
-  /** The empty square under the floating tile, if it's over the board and it's our turn. */
-  private cellAt(e: PointerEvent): number | null {
-    if (!this.myTurn || this.overRack(e)) return null;
-    const [x, y] = this.ghostAt(e);
-    const view = $('.board-scroll', this.app)!.getBoundingClientRect();
-    if (x < view.left || x > view.right || y < view.top || y > view.bottom) return null;
+  /** Moves the floating tile and marks the square it will land on. */
+  private dragUpdate(): void {
+    const d = this.drag!;
+    const y = d.y - (d.touch ? LIFT : 0);
+    const before = d.target;
+    d.target = this.targetAt(d.x, y);
+    // Over the board the tile shrinks to about the size of a square, so it doesn't hide what's around it.
     const board = $('.board', this.app)!.getBoundingClientRect();
-    const col = Math.floor(((x - board.left) / board.width) * SIZE), row = Math.floor(((y - board.top) / board.height) * SIZE);
-    if (col < 0 || row < 0 || col >= SIZE || row >= SIZE) return null;
-    const cell = row * SIZE + col;
-    const taken = this.g.board[cell] !== '.' || this.tiles.some((t) => t.cell === cell && t !== this.drag!.tile);
-    return taken ? null : cell;
+    const scale = d.target === null ? 1 : Math.min(1, ((board.width / SIZE) * 1.3) / d.ghost!.offsetWidth);
+    d.ghost!.style.transform = `translate(${d.x}px, ${y}px) translate(-50%, -50%) scale(${scale})`;
+    d.ghost!.classList.toggle('over', d.target !== null);
+    if (d.target === before) return;
+    const mark = (cell: number | null, on: boolean) => {
+      const el = cell === null ? null : $(`.cell[data-cell="${cell}"]`, this.app);
+      if (!el) return;
+      el.classList.toggle('target', on);
+      if (on) el.dataset.letter = d.tile.as ?? (d.tile.ch === BLANK ? '?' : d.tile.ch);
+    };
+    mark(before, false);
+    mark(d.target, true);
   }
-  private overRack(e: PointerEvent): boolean {
-    const r = $('.rack', this.app)?.getBoundingClientRect();
-    return !!r && e.clientY >= r.top;
+
+  /**
+   * The nearest empty square to a point, if it's over the board and it's our turn. It holds on to
+   * the current square until the tile is clearly closer to another, so a wobble doesn't move it.
+   */
+  private targetAt(x: number, y: number): number | null {
+    const d = this.drag!;
+    const rack = $('.rack', this.app)?.getBoundingClientRect();
+    if (!this.myTurn || (rack && d.y >= rack.top)) return null;
+    const view = $('.board-scroll', this.app)!.getBoundingClientRect();
+    const board = $('.board', this.app)!.getBoundingClientRect();
+    const size = board.width / SIZE;
+    if (x < view.left - size || x > view.right + size || y < view.top - size || y > view.bottom + size) return null;
+    const away = (cell: number) =>
+      Math.hypot(x - board.left - ((cell % SIZE) + 0.5) * size, y - board.top - (Math.floor(cell / SIZE) + 0.5) * size) / size;
+    let best: number | null = null;
+    let bestAway = 1.7; // squares
+    for (let cell = 0; cell < CELLS; cell++) {
+      const distance = away(cell);
+      if (distance < bestAway && !this.taken(cell, d.tile)) [best, bestAway] = [cell, distance];
+    }
+    return d.target !== null && best !== null && away(d.target) < bestAway + 0.3 ? d.target : best;
+  }
+
+  /** When zoomed in, holding a tile near the edge of the board moves the board along. */
+  private scrollAtEdge(): void {
+    const d = this.drag;
+    const el = $('.board-scroll', this.app);
+    if (!d?.ghost || !el || d.target === null) return;
+    const view = el.getBoundingClientRect();
+    const y = d.y - (d.touch ? LIFT : 0);
+    const push = (at: number, from: number, to: number) => (at < from + 32 ? -6 : at > to - 32 ? 6 : 0);
+    const before = [el.scrollLeft, el.scrollTop];
+    el.scrollBy(push(d.x, view.left, view.right), push(y, view.top, view.bottom));
+    if (before[0] !== el.scrollLeft || before[1] !== el.scrollTop) this.dragUpdate();
   }
 
   private dragEnd(e: PointerEvent): void {
     const d = this.drag;
     if (!d) return;
     if (!d.ghost) { this.drag = null; return; } // it was a tap, so click() deals with it
-    const cell = this.cellAt(e);
-    const rack = this.overRack(e);
+    const cell = d.target; // where it was last shown, even if lifting the finger moved it slightly
+    const bounds = $('.rack', this.app)?.getBoundingClientRect();
+    let slot: number | null = null;
+    if (bounds && e.clientY >= bounds.top) {
+      slot = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(((e.clientX - bounds.left) / bounds.width) * RACK_SIZE)));
+    }
     this.dragCancel();
     this.justDragged = true; // ignore the click the browser sends after a drag
     setTimeout(() => { this.justDragged = false; }, 60);
+    this.drop(d.tile, cell, slot);
+  }
+
+  private drop(tile: Tile, cell: number | null, slot: number | null): void {
     this.selected = null;
-    if (cell !== null) return void (cell === d.tile.cell ? this.render() : this.place(d.tile, cell).then(() => this.render()));
-    if (rack) {
-      const r = $('.rack', this.app)!.getBoundingClientRect();
-      const to = Math.max(0, Math.min(this.tiles.length - 1, Math.floor(((e.clientX - r.left) / r.width) * RACK_SIZE)));
-      this.recall(d.tile);
-      this.tiles.splice(this.tiles.indexOf(d.tile), 1);
-      this.tiles.splice(to, 0, d.tile);
+    this.cursor = null;
+    if (cell !== null && cell !== tile.cell) return void this.place(tile, cell).then(() => this.render());
+    if (slot !== null) {
+      this.recall(tile);
+      this.tiles.splice(this.tiles.indexOf(tile), 1);
+      this.tiles.splice(slot, 0, tile);
       return this.changed();
     }
     this.render();
   }
 
   private dragCancel(): void {
+    clearInterval(this.drag?.scroll);
     this.drag?.ghost?.remove();
     this.drag?.el.classList.remove('lifted');
     this.app.querySelectorAll('.target').forEach((c) => c.classList.remove('target'));

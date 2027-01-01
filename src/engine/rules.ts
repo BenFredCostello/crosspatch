@@ -5,7 +5,7 @@
  * "a"-"z" is a blank standing for that letter. Racks and the bag are strings of
  * "A"-"Z" and "_" (an unused blank).
  */
-import { ALL_TILES_BONUS, BLANK, BONUSES, CELLS, CENTRE, RACK_SIZE, SIZE, TILES, points } from './layout';
+import { ALL_TILES_BONUS, BLANK, CELLS, CENTRE, CURRENT, RACK_SIZE, SIZE, points, setFor, type TileSet } from './layout';
 
 export type Seat = 0 | 1;
 export type Pair<T> = [T, T];
@@ -61,7 +61,7 @@ export function shuffle(letters: string, random: Random): string {
 }
 
 export function newGame(starter: Seat, random: Random): GameState {
-  const all = Object.entries(TILES).map(([letter, [count]]) => letter.repeat(count)).join('');
+  const all = Object.entries(CURRENT.tiles).map(([letter, [count]]) => letter.repeat(count)).join('');
   const bag = shuffle(all, random);
   return {
     v: 0,
@@ -91,7 +91,7 @@ function takeFrom(rack: string, used: string): string | null {
   return left.join('');
 }
 
-export const rackValue = (rack: string): number => [...rack].reduce((sum, l) => sum + points(l), 0);
+export const rackValue = (rack: string, set: TileSet): number => [...rack].reduce((sum, l) => sum + points(l, set), 0);
 
 /** The unbroken run of tiles through `cell`, going across (step 1) or down (step SIZE). */
 function runThrough(board: string[], cell: number, step: number): number[] {
@@ -108,7 +108,7 @@ function runThrough(board: string[], cell: number, step: number): number[] {
  * Checks where the tiles sit and works out the score. Throws RuleError if the
  * position breaks a rule. Doesn't check the dictionary, so it can run as a live preview.
  */
-export function evaluate(board: string, tiles: Placement[]): Evaluation {
+export function evaluate(board: string, tiles: Placement[], set: TileSet): Evaluation {
   if (tiles.length === 0) throw new RuleError('Put some tiles on the board first.');
   if (tiles.length > RACK_SIZE) throw new RuleError('That is too many tiles.');
 
@@ -143,18 +143,18 @@ export function evaluate(board: string, tiles: Placement[]): Evaluation {
   }
 
   const runs = [main, ...tiles.map((t) => runThrough(next, t.cell, step === 1 ? SIZE : 1))];
-  const words = runs.filter((cells) => cells.length > 1).map((cells) => scoreWord(next, cells, placed));
+  const words = runs.filter((cells) => cells.length > 1).map((cells) => scoreWord(next, cells, placed, set));
   const bonus = tiles.length === RACK_SIZE ? ALL_TILES_BONUS : 0;
   return { words, bonus, score: words.reduce((sum, w) => sum + w.score, bonus) };
 }
 
 /** Bonus squares only count under tiles placed this turn. */
-function scoreWord(board: string[], cells: number[], placed: Set<number>): ScoredWord {
+function scoreWord(board: string[], cells: number[], placed: Set<number>, set: TileSet): ScoredWord {
   let sum = 0;
   let times = 1;
   for (const cell of cells) {
-    let value = points(board[cell]); // lower case (a blank) is worth 0
-    const bonus = placed.has(cell) ? BONUSES.get(cell) : undefined;
+    let value = points(board[cell], set); // lower case (a blank) is worth 0
+    const bonus = placed.has(cell) ? set.bonuses.get(cell) : undefined;
     if (bonus === '2L') value *= 2;
     if (bonus === '3L') value *= 3;
     if (bonus === '2W') times *= 2;
@@ -192,7 +192,7 @@ export function applyMove(
       const used = move.tiles.map((t) => (t.blank ? BLANK : t.letter)).join('');
       const left = takeFrom(state.racks[seat], used);
       if (left === null) throw new RuleError('You don’t have those tiles.');
-      const { words, score } = evaluate(state.board, move.tiles);
+      const { words, score } = evaluate(state.board, move.tiles, setFor(state));
       const bad = [...new Set(words.map((w) => w.word).filter((w) => !isWord(w)))];
       if (bad.length) throw new RuleError(invalidWordMessage(bad));
 
@@ -241,7 +241,8 @@ export function applyMove(
 function finish(state: GameState, reason: EndReason): void {
   state.status = 'done';
   state.endReason = reason;
-  state.deducted = [rackValue(state.racks[0]), rackValue(state.racks[1])];
+  const set = setFor(state);
+  state.deducted = [rackValue(state.racks[0], set), rackValue(state.racks[1], set)];
   state.scores = [state.scores[0] - state.deducted[0], state.scores[1] - state.deducted[1]];
   const [a, b] = state.scores;
   state.winner = a === b ? 'draw' : a > b ? 0 : 1;

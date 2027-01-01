@@ -4,6 +4,7 @@ import { dialog } from './ui';
 export const showHelp = () => dialog(`<h2>How to play</h2>
   <ul class="help">
     <li>Tap a tile, then tap a square. Or drag the tile there.</li>
+    <li>To spell a whole word quickly, tap the first square, then tap your letters in order. Tap the arrow to go down instead of across.</li>
     <li>Tap a tile you’ve just placed to take it back.</li>
     <li>The first word covers the star. After that, every word must join on to one already there.</li>
     <li>Tiles go in one straight line, and every word they make has to be a real word.</li>
