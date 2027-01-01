@@ -4,7 +4,7 @@ import './style.css';
 import { capital, gamesIn, hasJoined, inviteReady, linkForThem, onData, privateLink, retryFailed, rooms, theirName, watchAll, type Room } from './app';
 import { GameScreen, resultText } from './game';
 import { showHelp } from './help';
-import { createRoom, joinRoom, membership, reconnect, rematch, rematchId, seatOfKey, setName, startGame, type Membership } from './store';
+import { createRoom, joinRoom, membership, openPlayer, playerId, reconnect, rematch, rematchId, seatOfKey, setName, startGame, syncPlayer, type Membership } from './store';
 import { $, ago, closeDialogs, copy, dialog, esc, icons, isApple, isStandalone, reason, share, toast } from './ui';
 import { loadWords } from './words';
 
@@ -133,11 +133,34 @@ async function joinScreen(room: string, key: string, game = 'latest'): Promise<v
   } catch (e) {
     console.error(e);
     if (location.hash !== here) return;
-    const wrong = (e as { code?: string }).code === 'permission-denied';
-    app.innerHTML = `<main class="page"><h1>${wrong ? 'This link doesn’t work' : 'Couldn’t connect'}</h1>
+    linkProblem(e);
+  }
+}
+
+/** Someone has opened their own private link, which has all their games. */
+async function playerScreen(id: string): Promise<void> {
+  app.innerHTML = '<p class="loading">Opening your games…</p>';
+  const here = location.hash;
+  try {
+    const result = await openPlayer(id);
+    if (result === 'opened') watchAll();
+    if (location.hash !== here) return;
+    if (result === 'opened') return go('#/', true);
+    if (result === 'missing') return linkProblem({ code: 'permission-denied' });
+    app.innerHTML = `<main class="page"><h1>This link is for the other player</h1>
+      <p class="lead">It opens their games, not yours. Yours are all still here.</p>
+      <a class="btn primary big" href="#/">Go to my games</a></main>`;
+  } catch (e) {
+    console.error(e);
+    if (location.hash === here) linkProblem(e);
+  }
+}
+
+function linkProblem(e: unknown): void {
+  const wrong = (e as { code?: string }).code === 'permission-denied';
+  app.innerHTML = `<main class="page"><h1>${wrong ? 'This link doesn’t work' : 'Couldn’t connect'}</h1>
       <p class="lead">${wrong ? 'Part of it may be missing. Ask for the link to be sent again, and tap it instead of typing it.' : `Check your internet connection, then try again. (${esc(reason(e))})`}</p>
       <button class="btn primary big" data-act="reload">Try again</button></main>`;
-  }
 }
 
 function askName(m: Membership, inviter: string, game: string): void {
@@ -157,7 +180,7 @@ function installScreen(): void {
       ? '<button class="btn primary big" data-act="do-install">Add it now</button>'
       : `<ol class="steps"><li>Tap the <strong>⋮</strong> menu in Chrome.</li><li>Tap <strong>Add to Home screen</strong>, then <strong>Install</strong>.</li></ol>`;
   app.innerHTML = `<main class="page"><a class="back" href="#/">${icons.back} All games</a>
-    <h1>Add to home screen</h1><p class="lead">Put Crosspatch next to your other apps.</p>${how}</main>`;
+    <h1>Add to home screen</h1><p class="lead">Put Crosspatch next to your other apps, with all your games in it.</p>${how}</main>`;
 }
 
 function strangerScreen(): void {
@@ -180,9 +203,13 @@ function route(): void {
     case 't':
       return void joinScreen(room, a, b);
     case 'install':
-      // Opened from an iPhone's home screen: sign in with the saved private link.
-      if (isStandalone() || !membership(room)) return void joinScreen(room, a, 'home');
+      // An iPhone's home-screen app opens this address every time, starting with nothing saved.
+      if (a) return void joinScreen(room, a, 'home'); // from before one link had all the games
+      if (isStandalone() && playerId()) return go('#/', true);
+      if (room !== playerId()) return void playerScreen(room);
       return installScreen();
+    case 'me':
+      return void playerScreen(room);
     case 'new':
       return newGameScreen();
     case 'invite':
@@ -211,7 +238,7 @@ function route(): void {
 // ---------- Buttons and forms ----------
 
 async function pasteLink(): Promise<void> {
-  const text = await dialog(`<h2>Paste your link</h2><p>Paste the Crosspatch link you were sent.</p>
+  const text = await dialog(`<h2>Paste your link</h2><p>Paste an invite you were sent, or your own private link.</p>
     <input name="link" id="link" autocomplete="off" aria-label="Link"><button class="btn primary" id="open">Open it</button>
     <button value="" class="btn" type="button" id="cancel">Go back</button>`, (el) => {
     $('#open', el)!.addEventListener('click', (e) => { e.preventDefault(); el.close($<HTMLInputElement>('#link', el)!.value || '-'); });
@@ -219,7 +246,9 @@ async function pasteLink(): Promise<void> {
   });
   if (!text) return;
   const match = /#\/(?:t|install)\/(\w+)\/(\w+)/.exec(text);
+  const all = /#\/(?:me|install)\/(\w+)/.exec(text);
   if (match) go(`#/t/${match[1]}/${match[2]}`);
+  else if (all) go(`#/me/${all[1]}`);
   else toast('That doesn’t look like a Crosspatch link. Copy the whole link and try again.', 'error');
 }
 
@@ -234,13 +263,15 @@ async function newGame(): Promise<void> {
   if (room) await once(null, '', async () => go(`#/g/${choice}/${await startGame(room.m, room.m.seat)}`));
 }
 
-async function privateLinks(): Promise<void> {
-  const list = [...rooms.values()];
-  const pick = await dialog(`<h2>My private link</h2>
-    <p>This opens your games on another phone, or after clearing your browser. Send it to yourself and keep it. Anyone who has it can play as you.</p>
-    ${list.map((r, i) => `<button class="btn primary" value="${i}">${list.length > 1 ? `Save link for games with ${esc(theirName(r))}` : 'Save my link'}</button>`).join('')}
-    <button class="btn" value="">Close</button>`);
-  if (pick) await share('My private Crosspatch link. Keep this safe.', privateLink(list[Number(pick)].m));
+async function privateLinks(button: HTMLButtonElement): Promise<void> {
+  await once(button, 'Getting your link…', async () => {
+    const link = privateLink(await syncPlayer());
+    void dialog(`<h2>My private link</h2>
+      <p>This opens all your games on any phone or computer. New games show up on all of them.</p>
+      <p><strong>Only send it to yourself.</strong> Anyone who has it can play as you.</p>
+      <button class="btn primary" value="save">Save my link</button><button class="btn" value="">Close</button>`)
+      .then((pick) => { if (pick) void share('My private Crosspatch link. Keep this safe.', link); });
+  });
 }
 
 document.addEventListener('click', (e) => {
@@ -251,13 +282,10 @@ document.addEventListener('click', (e) => {
     case 'new': return void newGame();
     case 'help': return void showHelp();
     case 'paste': return void pasteLink();
-    case 'private': return void privateLinks();
+    case 'private': return void privateLinks(button);
     case 'reload': return location.reload();
     case 'retry': retryFailed(); return redraw();
-    case 'install': {
-      const { room, key } = [...rooms.values()][0].m;
-      return go(`#/install/${room}/${key}`);
-    }
+    case 'install': return void once(button, 'One moment…', async () => go(`#/install/${await syncPlayer()}`));
     case 'do-install': return void installPrompt?.prompt();
     case 'invite': return void share('Let’s play Crosspatch! Tap this link to join my game.', linkForThem(roomOf(), app.dataset.game!));
     case 'copy-invite': return void copy(linkForThem(roomOf(), app.dataset.game!));

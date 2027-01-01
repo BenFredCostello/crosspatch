@@ -9,7 +9,7 @@ other taps it, types their name, and plays. There are no accounts, ads or tracki
 icon), add the word on its own line, and press *Commit changes*. The site updates itself in a few
 minutes. Close and reopen the game to pick it up.
 
-**Someone has a new phone.** They open their private link (*My private link* on the games list).
+**Someone has a new phone.** They open their private link (*My private link* on the games list). It has all their games.
 If the person you invited has lost theirs, tap the original invite, or any "your turn" message from
 the person who started the game. Those links sign them back in.
 

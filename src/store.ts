@@ -111,6 +111,62 @@ function remember(room: string, key: string): Membership {
   return { room, key, seat: seatOfKey(key) };
 }
 
+// ---------- One list of games for all of a player's devices ----------
+
+/** The secret id of this player's list. It's the only thing in their private link. */
+const PLAYER = 'crosspatch:player';
+export const playerId = () => localStorage.getItem(PLAYER);
+
+/** Adds games from the shared list to this device. Says whether any were new. */
+async function addRooms(list: Record<string, string> = {}): Promise<boolean> {
+  const added = await Promise.allSettled(Object.entries(list).filter(([room]) => !membership(room)).map(async ([room, key]) => {
+    await claim(room, key);
+    remember(room, key);
+  }));
+  const failed = added.find((r) => r.status === 'rejected');
+  if (failed && added.every((r) => r.status === 'rejected')) throw failed.reason;
+  return added.length > 0; // any that failed are tried again next time the app opens
+}
+
+/** Adds this device's games to the shared list, starting one if needed. */
+export async function syncPlayer(): Promise<string> {
+  const id = playerId() ?? randomId(32);
+  localStorage.setItem(PLAYER, id);
+  await signedIn();
+  const ref = direct.doc(requests, 'players', id);
+  await save(async (tx) => {
+    const saved: Record<string, string> = (await tx.get(ref)).data()?.rooms ?? {};
+    const missing = memberships().filter((m) => !(m.room in saved));
+    if (missing.length) tx.set(ref, { rooms: { ...saved, ...Object.fromEntries(missing.map((m) => [m.room, m.key])) } });
+  });
+  return id;
+}
+
+/** Opens a private link, so this device shows all of that player's games as well as its own. */
+export async function openPlayer(id: string): Promise<'opened' | 'missing' | 'other player'> {
+  await signedIn();
+  const list: Record<string, string> | undefined = (await online(() => direct.getDoc(direct.doc(requests, 'players', id)))).data()?.rooms;
+  if (!list) return 'missing';
+  if (memberships().some((m) => m.room in list && seatOfKey(list[m.room]) !== m.seat)) return 'other player';
+  await addRooms(list);
+  localStorage.setItem(PLAYER, id);
+  return 'opened';
+}
+
+let watching = { id: '', stop: () => {} };
+/** Tells us when a game is added to the list on another device. */
+export function watchPlayer(onNew: () => void): void {
+  const id = playerId();
+  if (!id || id === watching.id) return;
+  watching.stop();
+  watching = { id, stop: () => {} };
+  signedIn().then(() => {
+    if (watching.id === id) watching.stop = onSnapshot(doc(db, 'players', id), (snap) => {
+      addRooms(snap.data()?.rooms).then((some) => { if (some) onNew(); }, console.error);
+    }, console.error);
+  }, console.error);
+}
+
 // ---------- Rooms ----------
 
 const freshGame = (starter: Seat) => ({

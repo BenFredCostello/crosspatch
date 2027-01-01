@@ -85,6 +85,26 @@ describe('the two players', () => {
   });
 });
 
+describe('lists of games', () => {
+  const id = 'p'.repeat(32);
+  it('open with the secret id, and can’t be searched', async () => {
+    await assertSucceeds(setDoc(doc(ben, 'players', id), { rooms: { r: K0 } }));
+    await assertSucceeds(getDoc(doc(mum, 'players', id))); // another device that has the link
+    await assertFails(getDoc(doc(nobody, 'players', id)));
+    await assertFails(getDocs(collection(stranger, 'players')));
+  });
+  it('can grow, but never lose or change a game', async () => {
+    const list = doc(ben, 'players', id);
+    await assertSucceeds(setDoc(list, { rooms: { r: K0 } }));
+    await assertSucceeds(setDoc(list, { rooms: { r: K0, s: K1 } }));
+    await assertFails(setDoc(list, { rooms: { r: K0 } }));
+    await assertFails(setDoc(list, { rooms: { r: K1, s: K1 } }));
+    await assertFails(setDoc(list, { rooms: { r: K0, s: K1 }, junk: 1 }));
+    await assertFails(deleteDoc(list));
+    await assertFails(setDoc(doc(ben, 'players/short'), { rooms: {} }));
+  });
+});
+
 describe('moves', () => {
   const path = 'rooms/r/games/g';
   it('only the player whose turn it is can move, one version at a time', async () => {

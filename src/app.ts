@@ -1,5 +1,5 @@
 /** Shared live data: every room this device belongs to, kept up to date. */
-import { inviteKey, memberships, watchRoom, type GameDoc, type Membership, type RoomView } from './store';
+import { inviteKey, memberships, reconnect, syncPlayer, watchPlayer, watchRoom, type GameDoc, type Membership, type RoomView } from './store';
 import { other } from './engine/rules';
 import { site } from './ui';
 
@@ -10,12 +10,14 @@ const invites = new Map<string, string>();
 let listener = () => {};
 export const onData = (fn: () => void) => { listener = fn; };
 
-/** Starts watching any rooms we aren't watching yet. */
+/** Starts watching any rooms we aren't watching yet, and shares them with this player's other devices. */
 export function watchAll(): void {
+  const added: Room[] = [];
   for (const m of memberships()) {
     if (rooms.has(m.room)) continue;
     const room: Room = { m, stop: () => {} };
     rooms.set(m.room, room);
+    added.push(room);
     room.stop = watchRoom(m, (view) => {
       room.view = view;
       room.error = false;
@@ -26,6 +28,10 @@ export function watchAll(): void {
       listener();
     }, () => { room.error = true; listener(); });
   }
+  // A dropped connection can leave a new game waiting. A fresh connection gets it going.
+  if (added.length) setTimeout(() => { if (added.some((r) => !r.view && !r.error)) void reconnect(); }, 8000);
+  if (rooms.size) syncPlayer().catch(console.error); // tried again next time the app opens
+  watchPlayer(() => { watchAll(); listener(); });
 }
 export function retryFailed(): void {
   for (const [id, room] of rooms) if (room.error) { room.stop(); rooms.delete(id); }
@@ -36,7 +42,8 @@ export const theirName = (room: Room): string => room.view?.names[other(room.m.s
 export const hasJoined = (room: Room): boolean => !!room.view?.names[other(room.m.seat)];
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export const privateLink = (m: Membership) => `${site()}#/t/${m.room}/${m.key}`;
+/** Opens all of a player's games on any device. */
+export const privateLink = (id: string) => `${site()}#/me/${id}`;
 
 /**
  * The link to send the other player. The person who sent the invite knows the other

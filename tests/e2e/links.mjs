@@ -21,8 +21,10 @@ try {
   await ben.goto(`${base}#/`);
   await ben.getByRole('button', { name: 'My private link' }).tap();
   await ben.getByRole('button', { name: 'Save my link' }).tap();
-  const mine = (await lastShared(ben, 2)).url;
-  assert.match(mine, /#\/t\/\w+\/0\w+$/);
+  const all = (await lastShared(ben, 2)).url;
+  assert.match(all, /#\/me\/\w{32}$/);
+  // The older kind, for one game. Links already sent have to keep working.
+  const mine = await ben.evaluate((base) => { const [{ room, key }] = JSON.parse(localStorage.getItem('crosspatch:rooms')); return `${base}#/t/${room}/${key}`; }, base);
   const newPhone = await t.phone('chrome');
   await newPhone.goto(mine);
   await newPhone.locator('#toast', { hasText: 'Welcome back, Ben' }).waitFor();

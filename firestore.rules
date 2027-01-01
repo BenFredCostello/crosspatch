@@ -5,6 +5,23 @@ rules_version = '2';
 // adds this device to the room's members. Everything else is for members only.
 service cloud.firestore {
   match /databases/{db}/documents {
+    // One player's list of games, so all their devices show the same ones. The long random id is
+    // the secret part of their "all my games" link. Ids can't be listed or searched for.
+    match /players/{id} {
+      function validList() {
+        return request.auth != null
+          && id.size() >= 32
+          && request.resource.data.keys().hasOnly(['rooms'])
+          && request.resource.data.rooms is map
+          && request.resource.data.rooms.size() <= 500;
+      }
+      function change() { return request.resource.data.rooms.diff(resource.data.rooms); }
+      allow get: if request.auth != null;
+      allow create: if validList();
+      // Games can be added to the list, but never lost from it.
+      allow update: if validList() && change().removedKeys().size() == 0 && change().changedKeys().size() == 0;
+    }
+
     match /rooms/{room} {
       function roomPath() { return /databases/$(db)/documents/rooms/$(room); }
       function mePath() { return /databases/$(db)/documents/rooms/$(room)/members/$(request.auth.uid); }
